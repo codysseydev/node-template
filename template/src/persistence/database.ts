@@ -12,7 +12,7 @@ export type DatabaseOptions = {
 
 /**
  * Opens the connection pool. The first query connects, so an unreachable database does not stop the start.
- * `Tables` is the union of the table types of the modules, which `src/app.ts` passes.
+ * `Tables` is the intersection of the table types of the modules, which `src/app.ts` passes.
  */
 export function openDatabase<Tables>(options: DatabaseOptions, logger: Logger): Kysely<Tables> {
   const pool = new Pool({

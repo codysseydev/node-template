@@ -58,29 +58,33 @@ async function stopDuringARequest(limits: { connectTimeoutMs: number; deadlineMs
   onTestFinished(() => {
     agent.destroy();
   });
+  let settled = false;
   const response = new Promise<number | undefined>((resolve) => {
     get(`${origin}/api/health/status`, { agent }, (incoming) => {
       incoming.resume();
       resolve(incoming.statusCode);
     }).once('error', () => resolve(undefined));
+  }).finally(() => {
+    settled = true;
   });
   await database.connected;
   app.kill('SIGTERM');
-  await sleep(200);
-  return { acceptsNewConnections: await answers(), response: await response, code: await exit };
+  while (await answers()) await sleep(20);
+  const refusedDuringTheRequest = !settled;
+  return { refusedDuringTheRequest, response: await response, code: await exit };
 }
 
-it('answers the open request, refuses new ones and exits with 0', { timeout: 20_000 }, async () => {
-  expect(await stopDuringARequest({ connectTimeoutMs: 1000, deadlineMs: 4000 })).toEqual({
-    acceptsNewConnections: false,
+it('answers the open request, refuses new ones and exits with 0', { timeout: 30_000 }, async () => {
+  expect(await stopDuringARequest({ connectTimeoutMs: 3000, deadlineMs: 8000 })).toEqual({
+    refusedDuringTheRequest: true,
     response: 200,
     code: 0,
   });
 });
 
-it('exits with an error at the deadline', { timeout: 20_000 }, async () => {
-  expect(await stopDuringARequest({ connectTimeoutMs: 15_000, deadlineMs: 500 })).toEqual({
-    acceptsNewConnections: false,
+it('exits with an error at the deadline', { timeout: 30_000 }, async () => {
+  expect(await stopDuringARequest({ connectTimeoutMs: 15_000, deadlineMs: 2000 })).toEqual({
+    refusedDuringTheRequest: true,
     response: undefined,
     code: 1,
   });

@@ -1,5 +1,6 @@
 import { once } from 'node:events';
 import { request } from 'node:http';
+import { text } from 'node:stream/consumers';
 import { afterEach, beforeEach, expect, it } from 'vitest';
 import { z } from 'zod';
 import type { FastifyInstance } from 'fastify';
@@ -120,16 +121,18 @@ it.each([{ 'content-length': '200' }, { 'transfer-encoding': 'chunked' }])(
       headers: { ...JSON_TYPE, ...framing },
     });
     // The socket may close before the client has read the 413 (NSEC-001).
-    const status = new Promise<number | undefined>((resolve) => {
+    const refused = new Promise<string>((resolve) => {
       outgoing.once('response', (response) => {
-        response.resume();
-        resolve(response.statusCode);
+        text(response).then(
+          (body) => resolve(`${response.statusCode} ${body}`),
+          () => resolve('closed'),
+        );
       });
-      outgoing.once('error', () => resolve(413));
+      outgoing.once('error', () => resolve('closed'));
     });
     outgoing.end(`{"title":"${'a'.repeat(188)}"}`);
 
-    expect(await status).toBe(413);
+    expect(['closed', '413 {"message":"The request body is too large."}']).toContain(await refused);
     expect(handled).toEqual([]);
   },
 );

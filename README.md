@@ -63,7 +63,7 @@ python3 -m unittest discover -s tests
 NODE_TEMPLATE_GATES=1 python3 -m unittest tests.test_gates -v
 ```
 
-The first command needs neither Node nor Docker. The second generates a product with two modules, runs every step of its `.factory/recipe.yml` and checks that the guard test reports a planted import across modules. It needs Node 26, pnpm, Docker and the network.
+The first command needs neither Node nor Docker. It fetches the pinned commit of codyssey-skills once, into `.cache/`, and skips that comparison when the network is not there. Set `KANON_SKILLS_DIR` to a checkout to avoid the fetch. The second generates a product with two modules, runs every step of its `.factory/recipe.yml` and checks that the guard test reports a planted import across modules. It needs Node 26, pnpm, Docker and the network.
 
 The recipe runs Node on the host and PostgreSQL in Docker. `docker-compose.factory.yml` publishes the database on a free port of 127.0.0.1 that Docker picks, so a second stack does not clash with it. No check builds `template/Dockerfile`.
 
