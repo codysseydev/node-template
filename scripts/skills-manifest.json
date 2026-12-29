@@ -1,0 +1,46 @@
+{
+  "source": {
+    "repository": "codysseydev/codyssey-skills",
+    "commit": "241861f20e89b546289492efd48b4d6086c6398f"
+  },
+  "skills": [
+    "node-kanon",
+    "kanon-pr-audit",
+    "node-kanon-audit",
+    "core-kanon",
+    "typescript-kanon"
+  ],
+  "files": {
+    "core-kanon/SKILL.md": "1962db3abacf3b808a85b254c83c669ee763567dbe31e77370836aa6b670d644",
+    "core-kanon/references/core.md": "cf3fc60e2debe6a2b553d124715e312fe9a19692edea8fa0b3b8d685bd0c028f",
+    "kanon-pr-audit/SKILL.md": "5eec37b6e4a3716c495c7ce8cb7f73f3f2ed7a7f290633a667b666f33601eed7",
+    "kanon-pr-audit/references/auditor-contract.md": "bf87cf11ee118fda26373aec017ead15336dc65f35e52319367170dbad2ac9ab",
+    "kanon-pr-audit/references/fan-out.md": "b179ac9f471d96344045f2f595d4fd0e9c016adf153a35155c7728d5e0c3c2ba",
+    "kanon-pr-audit/references/findings.schema.json": "c13c4c523c28c2829a5507981538c0bca7e1dfa6977269db902feb381e8d5298",
+    "kanon-pr-audit/references/runtime-signals.md": "7bada5cc173a9ec4c007b8915bdad461e0b8d54e42f1930a9b6b19fc429b3405",
+    "kanon-pr-audit/scripts/app-router.mjs": "56abe5d9efed795509deabe3028aec3d7d464668ff59e8218f7a17b12956c9c8",
+    "kanon-pr-audit/scripts/changes.mjs": "667c4b1815ca6b93e0707cd077ef06061bbec7148834243c2deb2a4c5448e68d",
+    "kanon-pr-audit/scripts/findings.mjs": "16c5ec3cdca0f46356b0b8ebe2dcfd4b21c4273cd1974752bdcfe87cc618d9a5",
+    "kanon-pr-audit/scripts/node-packages.mjs": "ff7f881f941db823c022b194dedc4e42e83700b7f6178542857962eb5ec04f09",
+    "kanon-pr-audit/scripts/runtime-signals.mjs": "bb25cb3222d79f13195b202ac3ea9d929f3aadcaa6ba9ea048b759809b8748e8",
+    "kanon-pr-audit/scripts/shown-lines.mjs": "d19647e4e7118b2daeb4c09408ee82b7f303105aa4da33dc0858a72096891625",
+    "node-kanon-audit/SKILL.md": "29b3dc7d172f745358e9961e3b204506b54a8ee7c20ab09732d43dc22243759f",
+    "node-kanon/SKILL.md": "f1dc8675c1cd193439fccf6b2ee256c87913cc2fa94ad06c31ede68964aa607a",
+    "node-kanon/references/guard-rows.md": "ccaf87d4ad6fb68f71c197076919ea81a54d9bcc7bc4a4df978418586d3c5b18",
+    "node-kanon/references/index.md": "6b42cc00f7f5a9372220f4ceb64082b1adeb6e1e4121d7632696013d366bc62d",
+    "node-kanon/references/node-architecture.md": "eb8dfe1e91871d62faf465a09b0bc4f621aeb02359cf5432a5b075e93e5dbcd5",
+    "node-kanon/references/node-http.md": "11062ffe9e6376f4892961494f6e814a47f9c856d18d6db0f65faf316ba85bcc",
+    "node-kanon/references/node-isolation.md": "5997c3c1236aaec3a638489fea665aedab6b5bd5bbacb3e9f9aa30a95a314e58",
+    "node-kanon/references/node-persistence.md": "d7a95871722fb20c440e0e7a425cac6ddec45e3b930e6705edda3cc54a899db1",
+    "node-kanon/references/node-reliability.md": "66eccee3baaecea36b59e7fb02978890f1e7228cd8a09fd742f9aedc7af5f281",
+    "node-kanon/references/node-security.md": "07c3e85f38ce1506b8ba8c7d012b889b4673915bfadc06eb13843be064d06f8f",
+    "node-kanon/references/node-testing.md": "a701ad09023fa12be2ad1f4bcfdb5818c4f2a8abe7cd0585e5331aee33cef36f",
+    "node-kanon/references/node-tooling.md": "f63b771f46d60ec7e0887b9e46b6366899bb556d097c7ed4ea519d195dfad96a",
+    "typescript-kanon/SKILL.md": "fb7b4bf36ece896754b404e89ef26912558ba67a098c7632bb7319dacd646fb5",
+    "typescript-kanon/references/index.md": "af38cca1d22f7ca8311e084ac79c53d8cb713fd715899c930606a4a780e9c7fc",
+    "typescript-kanon/references/ts-design.md": "55bbe14ec3c23d33b008f21599fa6d6a839719f76592d55a720d679b6e6dd800",
+    "typescript-kanon/references/ts-tests.md": "c4ebf3643bfa5c24ebc3b022cddc6cf0d06eb7e5452c72e6836177c14874bb4f",
+    "typescript-kanon/references/ts-tooling.md": "9089c515ca145724a4d8cf885ce0af3dd6e4084b12221b21a2b1dff35c6e656a",
+    "typescript-kanon/references/ts-types.md": "4645f980bb85125d466c1293ec9432f3b30c6758e48b81e2e83ce0466c1cf3a7"
+  }
+}
