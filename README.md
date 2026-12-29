@@ -89,4 +89,4 @@ Generate a product, change the version there, run `pnpm install` and copy `packa
 
 This repository is under the MIT license, see `LICENSE`. The skill copies in `template/.claude/skills/` come from codyssey-skills, which has the same license and copyright holder.
 
-`new-repo.py` does not copy `LICENSE` into the repository it makes, and the `package.json` there has no `license` field. Choose a license for your product yourself.
+A repository made with `new-repo.py` does not have to include this license or its copyright notice. The script does not copy `LICENSE` into it, and the `package.json` there has no `license` field. Choose a license for your product yourself.
