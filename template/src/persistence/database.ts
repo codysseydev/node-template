@@ -49,7 +49,15 @@ export function openDatabase<Tables>(options: DatabaseOptions, logger: Logger): 
       controlClient: CancelClient,
       pool: {
         options: pool.options,
-        connect: async () => new PooledConnection(await pool.connect(), connectionLost),
+        // With the callback the listener is on the connection before the pool returns. After an `await` the
+        // server could already have ended it, and an error without a listener ends the process.
+        connect: () =>
+          new Promise((resolve, reject) => {
+            pool.connect((error, client) => {
+              if (client === undefined) reject(error ?? new Error('The pool gave no connection'));
+              else resolve(new PooledConnection(client, connectionLost));
+            });
+          }),
         end: () => pool.end(),
       },
     }),
@@ -107,14 +115,18 @@ class PooledConnection implements PostgresPoolClient {
   }
 
   async #run<Row>(sql: string, parameters: readonly unknown[]): Promise<PostgresQueryResult<Row>> {
-    // The first error, because Kysely reports the error of a failed rollback and not the one before it.
-    if (this.#lost !== null) throw this.#lost.error;
-    try {
-      return await this.#client.query<Row>(sql, parameters);
-    } catch (error) {
-      if (!isAnswer(error)) this.#lose(error);
-      throw error;
+    if (this.#lost === null) {
+      try {
+        return await this.#client.query<Row>(sql, parameters);
+      } catch (error) {
+        if (isAnswer(error)) throw error;
+        this.#lose(error);
+      }
     }
+    // The server rolls back by itself when a connection ends. A failed rollback would make Kysely report
+    // that failure and not the error that ended the transaction.
+    if (sql === 'rollback') return { command: 'ROLLBACK', rowCount: 0, rows: [] };
+    throw this.#lost?.error;
   }
 
   readonly #lose = (error: unknown): void => {

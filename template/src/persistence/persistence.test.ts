@@ -169,6 +169,34 @@ it('survives the end of a connection between two queries of a transaction', asyn
   expect(logger.lines).toEqual([LOST_IN_USE]);
 });
 
+it('survives the end of a new connection right after its login', async () => {
+  const proxy = await startProxy(empty.url);
+  const { database, logger } = open(proxy.url);
+  proxy.endNextConnectionAfterLogin();
+
+  await expect(connectionId(database)).rejects.toThrow('terminating connection');
+
+  expect(await connectionId(database)).toBeGreaterThan(0);
+  expect(logger.lines).toEqual([LOST_IN_USE]);
+});
+
+it('reports the error of the app when the connection of its transaction is lost', async () => {
+  const { database, logger } = open(empty.url);
+
+  const transaction = database.transaction().execute(async (trx) => {
+    await connectionId(trx);
+    expect(await terminateConnections()).toBe(1);
+    await vi.waitFor(() => {
+      expect(logger.lines).toEqual([LOST_IN_USE]);
+    });
+    throw new Error('sold out');
+  });
+
+  await expect(transaction).rejects.toThrow('sold out');
+  expect(await connectionId(database)).toBeGreaterThan(0);
+  expect(logger.lines).toEqual([LOST_IN_USE]);
+});
+
 it('keeps a connection on which the server answered with an error', async () => {
   const { database, logger } = open(empty.url);
   const before = await connectionId(database);
