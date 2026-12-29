@@ -73,10 +73,7 @@ class PooledConnection implements PostgresPoolClient {
     this.#client.release(destroy || this.#unanswered);
   }
 
-  async #run<Row>(
-    sql: string,
-    parameters: readonly unknown[],
-  ): Promise<PostgresQueryResult<Row>> {
+  async #run<Row>(sql: string, parameters: readonly unknown[]): Promise<PostgresQueryResult<Row>> {
     try {
       return await this.#client.query<Row>(sql, parameters);
     } catch (error) {

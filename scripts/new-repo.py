@@ -4,7 +4,7 @@
 Usage: python3 scripts/new-repo.py --name "Sample Product" --slug sample-product \\
            --pitch "One line." --target <dir> [--modules Orders,session-packs] \\
            [--date YYYY-MM-DD] [--no-git]
-Exit code: 2 on bad input or a leftover token, otherwise 0."""
+Exit code: 2 on bad input or a leftover token, otherwise 0. A run that fails removes what it wrote."""
 import argparse, datetime, json, os, re, shutil, subprocess, sys
 
 REPO = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
@@ -12,17 +12,26 @@ TEMPLATE = os.path.join(REPO, "template")
 MODULE_TEMPLATE = os.path.join(REPO, "module-template")
 
 TOKEN_RE = re.compile(r"\{\{[A-Z][A-Z0-9_]*\}\}")
-SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9-]*$")
-DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
-KEBAB_RE = re.compile(r"^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$")
-STUDLY_RE = re.compile(r"^[A-Z][A-Za-z0-9]*$")
-BAD_NAME_CHARS = '"\'\\$&<>\n\r'
+# Used with fullmatch: "$" also matches before a newline at the end.
+SLUG_RE = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*")
+DATE_RE = re.compile(r"\d{4}-\d{2}-\d{2}", re.ASCII)
+KEBAB_RE = re.compile(r"[a-z][a-z0-9]*(?:-[a-z0-9]+)*")
+STUDLY_RE = re.compile(r"[A-Z][A-Za-z0-9]*")
+# npm accepts longer names, but the slug is also part of container names.
+MAX_SLUG = 50
+BAD_NAME_CHARS = '"\'$&'
+# The name and the pitch land in Markdown files. Prettier rewrites text that reads as markup, and then the
+# format check of the new repository fails.
+MARKDOWN_CHARS = "*_`\\[]{}<>|~"
+MARKDOWN_START_RE = re.compile(r"[^\w\"'(]|\d+[.)](?: |$)")
 # Compared after normalization to kebab-case.
 SAMPLE_MODULE = "health"
 # Folder and file names of the template that a module may not take, because imports would read the same.
 REFUSED_MODULES = {"app", "config", "main", "modules", "persistence", "scripts", "shared", "src", "test", "tests"}
+# A module is a business capability, not a technical layer and not a catch-all (NISO-001).
+LAYER_MODULES = {"api", "common", "core", "helpers", "lib", "services", "util", "utils"}
 # Never copied from the template or the module scaffold.
-SKIP_NAMES = {"node_modules", "coverage", ".cache", "__pycache__", ".DS_Store"}
+SKIP_NAMES = {"node_modules", "__pycache__", ".DS_Store"}
 JSON_SUFFIXES = (".json", ".jsonc")
 
 
@@ -107,20 +116,16 @@ def leftover_tokens(target):
 
 def to_kebab(item):
     """Orders, SessionPacks, orders and session-packs all work. Anything else raises InputError."""
-    if KEBAB_RE.match(item):
+    if KEBAB_RE.fullmatch(item):
         return item
-    if STUDLY_RE.match(item):
+    if STUDLY_RE.fullmatch(item):
         words = re.sub(r"(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])", "-", item)
         return words.lower()
     raise InputError(f"module name {item!r} must be StudlyCase (Orders, SessionPacks) or lowercase kebab-case (orders, session-packs), letters and digits only")
 
 
-def to_pascal(kebab):
-    return "".join(word[:1].upper() + word[1:] for word in kebab.split("-"))
-
-
 def parse_modules(raw):
-    """Return a list of (kebab, pascal) pairs from the --modules value."""
+    """Return the module names of the --modules value in kebab-case."""
     if not raw:
         return []
     seen = {}
@@ -133,21 +138,40 @@ def parse_modules(raw):
             raise InputError(f"module name {item!r} is already in the template (src/modules/{SAMPLE_MODULE})")
         if kebab in REFUSED_MODULES:
             raise InputError(f"module name {item!r} becomes {kebab!r}, which is reserved for shared code")
+        if kebab in LAYER_MODULES:
+            raise InputError(f"module name {item!r} is a technical layer or a catch-all; name a business capability, such as orders (NISO-001)")
         if kebab in seen:
             raise InputError(f"module name {item!r} is listed twice: it becomes {kebab!r}, the same as {seen[kebab]!r}")
         seen[kebab] = item
-        modules.append((kebab, to_pascal(kebab)))
+        modules.append(kebab)
     return modules
 
 
+def check_markdown_text(flag, text):
+    if not text or " ".join(text.split()) != text or not text.isprintable():
+        raise InputError(f"{flag} must be one line of text with single spaces between the words and none around them")
+    if any(c in text for c in MARKDOWN_CHARS):
+        raise InputError(f"{flag} must not contain any of {' '.join(MARKDOWN_CHARS)}, which Markdown reads as markup")
+    if MARKDOWN_START_RE.match(text) or " #" in text:
+        raise InputError(f"{flag} must not start like a Markdown list, quote or heading, or have a word that starts with #")
+
+
+def template_packages():
+    with open(os.path.join(TEMPLATE, "package.json"), encoding="utf-8") as f:
+        package = json.load(f)
+    return {**package["dependencies"], **package["devDependencies"]}
+
+
 def validate(args):
-    if not args.name.strip() or any(c in args.name for c in BAD_NAME_CHARS):
-        raise InputError("--name must be non-empty and contain no double quote, apostrophe, backslash, dollar sign, ampersand, less-than or greater-than sign, or newline")
-    if not SLUG_RE.match(args.slug) or args.slug.endswith("-") or "--" in args.slug:
-        raise InputError("--slug must be lowercase letters, digits and single hyphens, starting with a letter or digit, with no trailing hyphen, for example sample-product")
-    if "\n" in args.pitch or "\r" in args.pitch:
-        raise InputError("--pitch must be one line")
-    if not DATE_RE.match(args.date):
+    check_markdown_text("--name", args.name)
+    if any(c in args.name for c in BAD_NAME_CHARS):
+        raise InputError(f"--name must not contain any of {' '.join(BAD_NAME_CHARS)}")
+    if not SLUG_RE.fullmatch(args.slug) or len(args.slug) > MAX_SLUG:
+        raise InputError(f"--slug must be lowercase letters, digits and single hyphens, with a letter or digit at both ends and at most {MAX_SLUG} characters, for example sample-product")
+    if args.slug in template_packages():
+        raise InputError(f"--slug {args.slug!r} is the name of a package that the product installs, and a package cannot depend on its own name")
+    check_markdown_text("--pitch", args.pitch)
+    if not DATE_RE.fullmatch(args.date):
         raise InputError(f"--date must be YYYY-MM-DD, got {args.date!r}")
     try:
         datetime.date.fromisoformat(args.date)
@@ -183,25 +207,31 @@ def main(argv=None):
 
     tokens = {"{{PRODUCT_NAME}}": args.name, "{{PRODUCT_SLUG}}": args.slug,
               "{{PRODUCT_PITCH}}": args.pitch, "{{DATE}}": args.date}
-    os.makedirs(target, exist_ok=True)
-    copy_tree(TEMPLATE, target, tokens)
-    for kebab, pascal in modules:
-        copy_tree(MODULE_TEMPLATE, target, {**tokens, "{{MODULE}}": kebab, "{{MODULE_PASCAL}}": pascal})
-
-    left = leftover_tokens(target)
-    if left:
-        print("error: unreplaced {{ tokens remain in:", file=sys.stderr)
-        for rel in left:
-            print(f"  {rel}", file=sys.stderr)
-        return 2
-
-    if not args.no_git:
-        run_git(target, "init", "-b", "main")
-        run_git(target, "add", "-A")
-        run_git(target, "commit", "-m", f"Create the {args.name} backend repo from the Node.js template")
+    existed = os.path.isdir(target)
+    try:
+        os.makedirs(target, exist_ok=True)
+        copy_tree(TEMPLATE, target, tokens)
+        for module in modules:
+            copy_tree(MODULE_TEMPLATE, target, {**tokens, "{{MODULE}}": module})
+        left = leftover_tokens(target)
+        if left:
+            raise InputError("unreplaced {{ tokens remain in: " + ", ".join(left))
+        if not args.no_git:
+            run_git(target, "init", "-b", "main")
+            run_git(target, "add", "-A")
+            run_git(target, "commit", "-m", f"Create the {args.name} backend repo from the Node.js template")
+    except BaseException as e:
+        # The target was missing or empty before, so everything in it comes from this run.
+        shutil.rmtree(target, ignore_errors=True)
+        if existed:
+            os.makedirs(target, exist_ok=True)
+        if isinstance(e, InputError):
+            print(f"error: {e}", file=sys.stderr)
+            return 2
+        raise
 
     print(f"Created {target}")
-    print(f"Modules: {', '.join([SAMPLE_MODULE, *(kebab for kebab, _ in modules)])}")
+    print(f"Modules: {', '.join([SAMPLE_MODULE, *modules])}")
     print("Next: run the setup and check commands in .factory/recipe.yml")
     return 0
 

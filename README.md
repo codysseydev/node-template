@@ -4,7 +4,7 @@ A template for the backend of a product: an HTTP API in TypeScript on Node.js. `
 
 ## The app
 
-- Vertical slices in modules: one folder per use case, one handler per slice. A module is reached through its `index.ts` only.
+- Vertical slices in modules: one folder per use case, one handler per slice. Other modules reach a module through its `index.ts` only.
 - `src/app.ts` wires the app by hand through `buildApp(config)`. There is no container.
 - Node runs the TypeScript source. There is no build step.
 - One sample slice, `src/modules/health/get-status/`, serves `GET /api/health/status`, the report that the sample page of the Next.js template reads.
@@ -30,19 +30,19 @@ python3 scripts/new-repo.py --name "Sample Product" --slug sample-product \
     --pitch "One line." --target ../sample-product --modules Orders,session-packs
 ```
 
-The target must be missing or empty. The script fills the tokens, refuses to finish when a token is left, runs `git init` and makes the first commit. Exit code 2 means bad input.
+The target must be missing or empty. The script fills the tokens, refuses to finish when a token is left, runs `git init` and makes the first commit. Exit code 2 means bad input. A run that fails removes what it wrote.
 
 | Flag        | Meaning                                                                                                          |
 | ----------- | ---------------------------------------------------------------------------------------------------------------- |
-| `--name`    | Product name. No quote, backslash, dollar sign, ampersand, angle bracket or newline                              |
-| `--slug`    | Lowercase letters, digits and single hyphens. Names the package and the Compose projects                         |
-| `--pitch`   | One line                                                                                                         |
+| `--name`    | Product name. The limits of the pitch, and no quote, dollar sign or ampersand |
+| `--slug`    | Lowercase letters, digits and single hyphens, at most 50 characters. Names the package and the Compose projects, so it cannot be the name of a dependency |
+| `--pitch`   | One line of plain text. Markdown characters such as `*` and `_` are refused, because Prettier would rewrite them |
 | `--target`  | Directory to create                                                                                              |
-| `--modules` | Comma-separated names, `Orders` or `session-packs`. Each gets a facade, an `index.ts` and a test in `src/modules/` |
+| `--modules` | Comma-separated names, `Orders` or `session-packs`. Each gets a folder in `src/modules/` with a README to replace. A technical layer such as `services` or `common` is refused (NISO-001) |
 | `--date`    | `YYYY-MM-DD`, default today                                                                                      |
 | `--no-git`  | Skip `git init` and the first commit                                                                             |
 
-Tokens: `{{PRODUCT_NAME}}`, `{{PRODUCT_SLUG}}`, `{{PRODUCT_PITCH}}` and `{{DATE}}`, and in `module-template/` also `{{MODULE}}` and `{{MODULE_PASCAL}}`. They may stand in file names. Keep the name and the pitch out of TypeScript files: a quote or a long line breaks a check.
+Tokens: `{{PRODUCT_NAME}}`, `{{PRODUCT_SLUG}}`, `{{PRODUCT_PITCH}}` and `{{DATE}}`, and in `module-template/` also `{{MODULE}}`. They may stand in file names. Keep the name and the pitch out of TypeScript files: a quote or a long line breaks a check.
 
 ## Skill copies
 
@@ -65,7 +65,7 @@ NODE_TEMPLATE_GATES=1 python3 -m unittest tests.test_gates -v
 
 The first command needs neither Node nor Docker. It fetches the pinned commit of codyssey-skills once, into `.cache/`, and skips that comparison when the network is not there. Set `KANON_SKILLS_DIR` to a checkout to avoid the fetch. The second generates a product with two modules, runs every step of its `.factory/recipe.yml` and checks that the guard test reports a planted import across modules. It needs Node 26, pnpm, Docker and the network.
 
-The recipe runs Node on the host and PostgreSQL in Docker. `docker-compose.factory.yml` publishes the database on a free port of 127.0.0.1 that Docker picks, so a second stack does not clash with it. No check builds `template/Dockerfile`.
+The recipe runs Node on the host and PostgreSQL in Docker. `docker-compose.factory.yml` publishes the database on a free port of 127.0.0.1 that Docker picks, so a stack of another product does not clash with it. The Compose project is `<slug>-factory`, as in the sibling templates. Two worktrees of one product share it, and the `down` step of one run removes the database of the other, so run the recipe of a product in one worktree at a time. No check builds `template/Dockerfile`.
 
 ## Change a dependency
 

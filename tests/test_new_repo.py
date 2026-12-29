@@ -66,12 +66,12 @@ class NewRepoTest(unittest.TestCase):
             self.assertIsNone(TOKEN_RE.search(rel + read(self.target, rel)), rel)
 
     def test_fills_the_name_slug_pitch_and_date(self):
-        self.build(pitch="Says 'hi' and \"hi\" \\ back.")
+        self.build(pitch="Says 'hi' and \"hi\" back.")
         self.assertEqual("sample-product", json.loads(read(self.target, "package.json"))["name"])
         self.assertIn("APP_NAME=sample-product\n", read(self.target, ".env.example"))
         readme = read(self.target, "README.md")
         self.assertIn("# Sample Product", readme)
-        self.assertIn("Says 'hi' and \"hi\" \\ back.", readme)
+        self.assertIn("Says 'hi' and \"hi\" back.", readme)
         self.assertIn("2026-12-29", readme)
 
     def test_the_skills_are_copied_unchanged(self):
@@ -80,18 +80,18 @@ class NewRepoTest(unittest.TestCase):
         for name in tracked_files(os.path.join(new_repo.TEMPLATE, skills)):
             self.assertEqual(read(new_repo.TEMPLATE, skills, name), read(self.target, skills, name), name)
 
-    def test_modules_are_scaffolded_with_a_public_api_and_a_test(self):
+    def test_modules_are_scaffolded_without_a_public_api(self):
         out = self.build("--modules", "Orders, session-packs,APIKeys")
         self.assertIn("Modules: health, orders, session-packs, api-keys\n", out)
         modules = os.path.join(self.target, "src", "modules")
         self.assertEqual(["api-keys", "health", "orders", "session-packs"], sorted(os.listdir(modules)))
-        self.assertEqual(["index.ts", "session-packs.facade.ts", os.path.join("tests", "session-packs.facade.test.ts")],
-                         tracked_files(os.path.join(modules, "session-packs")))
-        self.assertEqual("export { SessionPacksFacade } from './session-packs.facade.ts';\n",
-                         read(modules, "session-packs", "index.ts"))
+        # A module that nobody calls has no index.ts (NISO-007).
+        self.assertEqual(["README.md"], tracked_files(os.path.join(modules, "session-packs")))
+        self.assertTrue(read(modules, "session-packs", "README.md").startswith("# session-packs\n"))
 
     def test_refuses_bad_module_names(self):
-        for raw in ("Session_Packs", "session packs", "2orders", "orders-", "or--ders", "ordersPacks", "orders,", "../orders"):
+        for raw in ("Session_Packs", "session packs", "2orders", "orders-", "or--ders", "ordersPacks", "orders,", "../orders",
+                    "Common", "core", "services", "api", "Utils"):
             with self.subTest(raw):
                 self.assert_refused("error: ", "--modules", raw)
 
@@ -109,6 +109,22 @@ class NewRepoTest(unittest.TestCase):
             with self.subTest(kwargs):
                 self.assert_refused("error: ", **kwargs)
 
+    def test_refuses_a_slug_that_ends_with_a_newline_or_names_a_package_of_the_product(self):
+        for slug in ("sample-product\n", "fastify", "zod", "vitest", "a" * 51):
+            with self.subTest(slug):
+                self.assert_refused("--slug", slug=slug)
+        self.assert_refused("--date", date="2026-12-29\n")
+
+    def test_refuses_text_that_markdown_reads_as_markup(self):
+        for text in ("Book *any* coach", "Two  spaces", " Leading", "Trailing ", "A {{FOO}} token", "- a list", "1. a list",
+                     "# a heading", "+ more", "snake_case", "`code`", "a\tb", "a\u00a0b", "One [link]", "A closing #"):
+            with self.subTest(text):
+                self.assert_refused("--pitch", pitch=text)
+                self.assert_refused("--name", name=text)
+
+    def test_accepts_ordinary_punctuation_in_the_pitch(self):
+        self.build(pitch="Book a coach (or two) - it's 50% off, R&D & C# included: \"now\"!")
+
     def test_refuses_a_target_that_holds_files(self):
         os.makedirs(self.target)
         with open(os.path.join(self.target, "keep.txt"), "w", encoding="utf-8") as f:
@@ -123,10 +139,31 @@ class NewRepoTest(unittest.TestCase):
         os.makedirs(template)
         with open(os.path.join(template, "a.txt"), "w", encoding="utf-8") as f:
             f.write("{{UNKNOWN_TOKEN}}")
+        with open(os.path.join(template, "package.json"), "w", encoding="utf-8") as f:
+            f.write('{"dependencies": {}, "devDependencies": {}}')
         with mock.patch.object(new_repo, "TEMPLATE", template):
             code, _, err = self.run_main()
         self.assertEqual(2, code)
         self.assertIn("a.txt", err)
+        self.assertFalse(os.path.exists(self.target), "a failed run leaves nothing that blocks the next one")
+
+    def test_a_failed_commit_leaves_the_empty_target_as_it_was(self):
+        os.makedirs(self.target)
+        with mock.patch.object(new_repo, "run_git", side_effect=subprocess.CalledProcessError(128, "git")):
+            with self.assertRaises(subprocess.CalledProcessError):
+                self.run_main()
+        self.assertEqual([], os.listdir(self.target))
+
+    def test_git_sees_a_module_that_is_named_like_a_generated_folder(self):
+        modules = "Coverage,dist,build,cache,docs,logs"
+        code, _, err = self.run_main("--modules", modules)
+        self.assertEqual(0, code, err)
+        for module in modules.lower().split(","):
+            path = os.path.join(self.target, "src", "modules", module, "persistence", "store.ts")
+            os.makedirs(os.path.dirname(path))
+            open(path, "w", encoding="utf-8").close()
+        listed = subprocess.run(["git", "ls-files", "-o", "--exclude-standard", "src"], cwd=self.target, capture_output=True, text=True, check=True)
+        self.assertEqual(sorted(f"src/modules/{m}/persistence/store.ts" for m in modules.lower().split(",")), sorted(listed.stdout.splitlines()))
 
     def test_makes_the_first_commit_on_main_with_every_file(self):
         code, _, err = self.run_main()

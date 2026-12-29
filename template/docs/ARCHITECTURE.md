@@ -10,7 +10,7 @@ One Node.js process serves the HTTP API. Features are vertical slices in modules
 | `src/app.ts`                        | The composition root: `buildApp(config)` creates every adapter, handler and route             |
 | `src/config/`                       | The typed config. The only place that reads `process.env`                                     |
 | `src/modules/<module>/<use-case>/`  | One use case: handler, entry file, schema, contracts, tests                                   |
-| `src/modules/<module>/index.ts`     | What other modules may call: the facades                                                      |
+| `src/modules/<module>/index.ts`     | What other modules may call: the facades. Added with the first call                           |
 | `src/modules/<module>/contracts.ts` | The events, errors and types that other modules name. Added when the first one exists         |
 | `src/shared/`                       | Infrastructure that knows no module: the HTTP edge, the error body, input parsing, the logger |
 | `src/persistence/`                  | The connection pool, the migration runner and `migrations/`                                   |
@@ -39,10 +39,20 @@ A thrown error becomes a response in one place, `src/shared/error-response.ts`:
 
 The app opens a pool on the first query, so it starts without a database, and the health endpoint then reports `database_reachable: false`. Every connection and query has a time limit from the config.
 
-Migrations are TypeScript files in `src/persistence/migrations/` with an `up` function. Kysely records each one in the database and applies them in the order of their names. There is no `down`: a mistake is repaired by the next migration.
+A query that fails without an answer of the server takes its connection out of the pool (`src/persistence/database.ts`). An unused connection is closed after 10 seconds. After a silent loss of the network or a failover, each dead connection therefore fails at most one request or transaction, and all of them are gone after 10 seconds plus `DATABASE_QUERY_TIMEOUT_MS`.
+
+Migrations are TypeScript files in `src/persistence/migrations/` with an `up` function. Kysely records each one in the database and applies the missing ones in the order of their names. A name starts with the UTC time at which the file was made, so two branches do not take the same number. A migration that merges after a newer one is still applied (`allowUnorderedMigrations`). On a fresh database it runs before the newer one, so a migration that needs another branch waits until that one is merged. There is no `down`: a mistake is repaired by the next migration.
 
 A module with tables declares their types in its own `persistence/` folder, and `src/app.ts` adds them to `Tables`.
 
 ## Browser access
 
 One origin, `FRONTEND_ORIGIN`, may call the API with cookies. There is no authentication yet: add it before the first endpoint that belongs to a user.
+
+Authentication with a cookie needs all of these, because the browser sends the cookie on requests that another site starts:
+
+- The session cookie is `HttpOnly`, `Secure` and `SameSite=Lax`, or `SameSite=None` when the frontend is on another site.
+- A request that changes something is checked against CSRF before its handler runs. The CORS headers do not do this: they keep another site from reading the answer, but a plain form post still arrives and runs. Refuse a POST, PUT, PATCH or DELETE whose `Origin` header is not `FRONTEND_ORIGIN`, or require a token that the frontend reads from a cookie and sends back in a header.
+- The frontend made from the Next.js template expects the token form: it reads the cookie `XSRF-TOKEN`, sends the header `X-XSRF-TOKEN` and treats status 419 as a CSRF failure.
+- A GET or HEAD request changes nothing.
+- Record the choice in `docs/decisions/`.

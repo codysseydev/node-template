@@ -143,7 +143,10 @@ it.each([{ 'content-length': '200' }, { 'transfer-encoding': 'chunked' }])(
 
 it.each([
   ['its headers', 'POST /notes HTTP/1.1\r\nHost: a\r\n'],
-  ['its body', 'POST /notes HTTP/1.1\r\nHost: a\r\nContent-Type: application/json\r\nContent-Length: 50\r\n\r\n{'],
+  [
+    'its body',
+    'POST /notes HTTP/1.1\r\nHost: a\r\nContent-Type: application/json\r\nContent-Length: 50\r\n\r\n{',
+  ],
 ])('ends a request that stops in %s soon after the time limit', async (_part, start) => {
   await http.close();
   http = await createHttpApp({ ...options(), requestTimeoutMs: 500 });

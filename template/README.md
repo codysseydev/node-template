@@ -35,7 +35,7 @@ pnpm test        # Vitest, the guard test included
 
 The tests need a PostgreSQL server at `TEST_DATABASE_URL`, which they read from `.env`. Each test file that needs a database creates its own and drops it afterwards. When the server cannot be reached the tests fail.
 
-`.factory/recipe.yml` lists the checks every change must pass and starts its own database for them. `.github/workflows/` runs the same checks on pull requests to `main`, and `pnpm audit` for production dependencies.
+`.factory/recipe.yml` lists the checks every change must pass and starts its own database for them. Its Compose project is `{{PRODUCT_SLUG}}-factory`. Two worktrees share it, and the `down` step of one removes the database of the other, so run the recipe in one worktree at a time. `.github/workflows/` runs the same checks on pull requests to `main`, and `pnpm audit` for production dependencies.
 
 ## Run it in production
 

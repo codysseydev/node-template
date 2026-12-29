@@ -22,8 +22,9 @@ The skill folders are copies. Do not edit them here.
 
 1. Create `src/modules/<module>/<use-case>/` with the command or query, the handler, the schema, the entry file and `tests/`.
 2. Declare the contracts that the handler needs beside it. Put the Kysely code in a `persistence/` folder.
-3. A schema change is a new file in `src/persistence/migrations/`, numbered one past the last.
+3. A schema change is a new file in `src/persistence/migrations/`, named `<UTC time>-<what it does>.ts`, such as `20270131094500-create-orders.ts`. Never rename or edit a merged one.
 4. Wire the handler and the route in `src/app.ts`. A domain error that a client may see gets a row in `DOMAIN_ERRORS`.
 5. Test the endpoint over HTTP in `test/`, and the handler with fakes in its slice.
+6. When another module has to call this one, add `src/modules/<module>/<module>.facade.ts` with a test in `tests/` beside it, and an `index.ts` that exports the facade. A module that nobody calls has neither (NISO-007).
 
 Never use em dashes in code comments, docs or commit messages.
