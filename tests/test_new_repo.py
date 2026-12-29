@@ -74,6 +74,14 @@ class NewRepoTest(unittest.TestCase):
         self.assertIn("Says 'hi' and \"hi\" back.", readme)
         self.assertIn("2026-12-29", readme)
 
+    def test_a_product_gets_no_license(self):
+        self.build()
+        self.assertTrue(os.path.isfile(os.path.join(REPO, "LICENSE")))
+        self.assertFalse(os.path.exists(os.path.join(self.target, "LICENSE")))
+        package = json.loads(read(self.target, "package.json"))
+        self.assertNotIn("license", package)
+        self.assertIs(True, package["private"])
+
     def test_the_skills_are_copied_unchanged(self):
         self.build()
         skills = os.path.join(".claude", "skills")

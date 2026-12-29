@@ -7,7 +7,7 @@ A template for the backend of a product: an HTTP API in TypeScript on Node.js. `
 - Vertical slices in modules: one folder per use case, one handler per slice. Other modules reach a module through its `index.ts` only.
 - `src/app.ts` wires the app by hand through `buildApp(config)`. There is no container.
 - Node runs the TypeScript source. There is no build step.
-- One sample slice, `src/modules/health/get-status/`, serves `GET /api/health/status`, the report that the sample page of the Next.js template reads.
+- One sample slice, `src/modules/health/get-status/`, serves `GET /api/health/status`, the report that the sample page of [nextjs-template](https://github.com/codysseydev/nextjs-template) reads.
 - Every guard row of `node-kanon` runs in `test/architectureRules.test.ts`, with empty allowlists.
 
 ## Stack
@@ -23,14 +23,21 @@ Versions are in `template/package.json`.
 | Validation | Zod                                                       |
 | Checks     | tsc, Oxlint with type-aware rules, Prettier, knip, Vitest |
 
+## Requirements
+
+- To make a repository: Python 3.9 or newer, standard library only, and Git 2.28 or newer with `user.name` and `user.email` set.
+- To work in the repository it makes: Node 26, pnpm and Docker. Its own `README.md` has the setup.
+
 ## Make a repository
 
 ```
+git clone https://github.com/codysseydev/node-template.git
+cd node-template
 python3 scripts/new-repo.py --name "Sample Product" --slug sample-product \
     --pitch "One line." --target ../sample-product --modules Orders,session-packs
 ```
 
-The target must be missing or empty. The script fills the tokens, refuses to finish when a token is left, runs `git init` and makes the first commit. Exit code 2 means bad input. A run that fails removes what it wrote.
+The target must be missing or empty. The script fills the tokens, refuses to finish when a token is left, runs `git init` and makes the first commit. Exit code 2 means bad input. A run that fails removes what it wrote. Then follow the `README.md` of the new repository.
 
 | Flag        | Meaning                                                                                                          |
 | ----------- | ---------------------------------------------------------------------------------------------------------------- |
@@ -65,8 +72,21 @@ NODE_TEMPLATE_GATES=1 python3 -m unittest tests.test_gates -v
 
 The first command needs neither Node nor Docker. It fetches the pinned commit of codyssey-skills once, into `.cache/`, and skips that comparison when the network is not there. Set `KANON_SKILLS_DIR` to a checkout to avoid the fetch. The second generates a product with two modules, runs every step of its `.factory/recipe.yml` and checks that the guard test reports a planted import across modules. It needs Node 26, pnpm, Docker and the network.
 
-The recipe runs Node on the host and PostgreSQL in Docker. `docker-compose.factory.yml` publishes the database on a free port of 127.0.0.1 that Docker picks, so a stack of another product does not clash with it. The Compose project is `<slug>-factory`, as in the sibling templates. Two worktrees of one product share it, and the `down` step of one run removes the database of the other, so run the recipe of a product in one worktree at a time. No check builds `template/Dockerfile`.
+The recipe runs Node on the host and PostgreSQL in Docker. `docker-compose.factory.yml` publishes the database on a free port of 127.0.0.1 that Docker picks, so a stack of another product does not clash with it. The Compose project is `<slug>-factory`, as in [laravel-template](https://github.com/codysseydev/laravel-template) and [symfony-template](https://github.com/codysseydev/symfony-template). Two worktrees of one product share it, and the `down` step of one run removes the database of the other, so run the recipe of a product in one worktree at a time.
+
+## Not tested yet
+
+- `template/Dockerfile` has never been built.
+- The GitHub workflows in `template/.github/workflows/` have never run.
+- The database pool is tested with a restart of PostgreSQL and with frozen connections, but not with a failover to another server, TLS or PgBouncer.
+- The checks have run on macOS only.
 
 ## Change a dependency
 
 Generate a product, change the version there, run `pnpm install` and copy `package.json` (with its token) and `pnpm-lock.yaml` back into `template/`. Do not run pnpm inside `template/`.
+
+## License
+
+This repository is under the MIT license, see `LICENSE`. The skill copies in `template/.claude/skills/` come from codyssey-skills, which has the same license and copyright holder.
+
+`new-repo.py` does not copy `LICENSE` into the repository it makes, and the `package.json` there has no `license` field. Choose a license for your product yourself.
