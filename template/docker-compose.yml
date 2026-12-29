@@ -1,5 +1,6 @@
 # The local database. The app itself runs on the host: `pnpm dev`.
-name: {{PRODUCT_SLUG}}
+# Quoted, because a slug of digits only would be read as a number.
+name: '{{PRODUCT_SLUG}}'
 
 services:
   postgres:
