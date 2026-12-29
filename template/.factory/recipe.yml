@@ -1,0 +1,20 @@
+version: 1
+setup:
+  - name: install
+    run: pnpm install --frozen-lockfile
+  - name: services
+    run: docker compose -p {{PRODUCT_SLUG}}-factory -f docker-compose.factory.yml up -d --wait
+checks:
+  - name: typecheck
+    run: pnpm typecheck
+  - name: lint
+    run: pnpm lint
+  - name: format
+    run: pnpm format
+  - name: knip
+    run: pnpm knip
+  - name: test
+    run: TEST_DATABASE_URL="postgres://app:app@$(docker compose -p {{PRODUCT_SLUG}}-factory -f docker-compose.factory.yml port postgres 5432)/app" pnpm test
+teardown:
+  - name: down
+    run: docker compose -p {{PRODUCT_SLUG}}-factory -f docker-compose.factory.yml down -v --remove-orphans

@@ -1,0 +1,29 @@
+version: 2
+updates:
+  - package-ecosystem: npm
+    directory: /
+    schedule:
+      interval: weekly
+    # The first matching group wins, so the specific groups come before the catch-all.
+    groups:
+      fastify:
+        patterns:
+          - 'fastify'
+          - '@fastify/*'
+      oxlint:
+        patterns:
+          - 'oxlint'
+          - 'oxlint-tsgolint'
+      all-others:
+        patterns:
+          - '*'
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+
+  - package-ecosystem: docker
+    directory: /
+    schedule:
+      interval: weekly

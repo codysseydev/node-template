@@ -1,0 +1,19 @@
+# Used by .factory/recipe.yml and the test workflow. Docker picks a free port on 127.0.0.1, and
+# nothing sets a container name, so it never clashes with a running dev stack. Read the port with
+#   docker compose -p {{PRODUCT_SLUG}}-factory -f docker-compose.factory.yml port postgres 5432
+services:
+  postgres:
+    image: postgres:18
+    environment:
+      POSTGRES_USER: app
+      POSTGRES_PASSWORD: app
+      POSTGRES_DB: app
+    ports:
+      - '127.0.0.1::5432'
+    healthcheck:
+      # 127.0.0.1, not the socket: on its first start the image runs a temporary server that answers
+      # on the socket only, then stops it.
+      test: ['CMD', 'pg_isready', '-h', '127.0.0.1', '-U', 'app', '-d', 'app']
+      interval: 2s
+      timeout: 5s
+      retries: 30

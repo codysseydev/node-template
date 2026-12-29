@@ -1,0 +1,72 @@
+# node-template
+
+A template for the backend of a product: an HTTP API in TypeScript on Node.js. `template/` is a tokenized app and `scripts/new-repo.py` fills in a product name, a slug and the modules. The app follows the rules of `node-kanon` in [codysseydev/codyssey-skills](https://github.com/codysseydev/codyssey-skills).
+
+## The app
+
+- Vertical slices in modules: one folder per use case, one handler per slice. A module is reached through its `index.ts` only.
+- `src/app.ts` wires the app by hand through `buildApp(config)`. There is no container.
+- Node runs the TypeScript source. There is no build step.
+- One sample slice, `src/modules/health/get-status/`, serves `GET /api/health/status`, the report that the sample page of the Next.js template reads.
+- Every guard row of `node-kanon` runs in `test/architectureRules.test.ts`, with empty allowlists.
+
+## Stack
+
+Versions are in `template/package.json`.
+
+| Area       | Choice                                                    |
+| ---------- | --------------------------------------------------------- |
+| Runtime    | Node 26, ES modules, pnpm 12                              |
+| Language   | TypeScript 7, erasable syntax only                        |
+| HTTP       | Fastify 5, `@fastify/cors`                                |
+| Database   | PostgreSQL 18, Kysely with `pg`, the migrator of Kysely   |
+| Validation | Zod                                                       |
+| Checks     | tsc, Oxlint with type-aware rules, Prettier, knip, Vitest |
+
+## Make a repository
+
+```
+python3 scripts/new-repo.py --name "Sample Product" --slug sample-product \
+    --pitch "One line." --target ../sample-product --modules Orders,session-packs
+```
+
+The target must be missing or empty. The script fills the tokens, refuses to finish when a token is left, runs `git init` and makes the first commit. Exit code 2 means bad input.
+
+| Flag        | Meaning                                                                                                          |
+| ----------- | ---------------------------------------------------------------------------------------------------------------- |
+| `--name`    | Product name. No quote, backslash, dollar sign, ampersand, angle bracket or newline                              |
+| `--slug`    | Lowercase letters, digits and single hyphens. Names the package and the Compose projects                         |
+| `--pitch`   | One line                                                                                                         |
+| `--target`  | Directory to create                                                                                              |
+| `--modules` | Comma-separated names, `Orders` or `session-packs`. Each gets a facade, an `index.ts` and a test in `src/modules/` |
+| `--date`    | `YYYY-MM-DD`, default today                                                                                      |
+| `--no-git`  | Skip `git init` and the first commit                                                                             |
+
+Tokens: `{{PRODUCT_NAME}}`, `{{PRODUCT_SLUG}}`, `{{PRODUCT_PITCH}}` and `{{DATE}}`, and in `module-template/` also `{{MODULE}}` and `{{MODULE_PASCAL}}`. They may stand in file names. Keep the name and the pitch out of TypeScript files: a quote or a long line breaks a check.
+
+## Skill copies
+
+`template/.claude/skills/` holds byte-for-byte copies of `node-kanon`, `kanon-pr-audit`, `node-kanon-audit`, `core-kanon` and `typescript-kanon` from one pinned commit of codyssey-skills. `scripts/skills-manifest.json` records the commit, the folder list and a hash per file.
+
+```
+python3 scripts/sync-skills.py                      # restore the copies from the pinned commit
+python3 scripts/sync-skills.py --check              # offline: exit 1 and list every drifted, missing or extra file
+python3 scripts/sync-skills.py --update --ref <sha> # move the pin and rewrite copies and manifest
+```
+
+The folder list is written by hand because `playbooks/scripts/stack-sets.json` has no `node` entry at the pinned commit. After a change of the pin, copy the `ts` blocks of `node-kanon/references/guard-rows.md` into `template/test/architectureRules.test.ts`, in order and with an empty line between them. `tests/test_skills_drift.py` fails until the two match.
+
+## Test the template
+
+```
+python3 -m unittest discover -s tests
+NODE_TEMPLATE_GATES=1 python3 -m unittest tests.test_gates -v
+```
+
+The first command needs neither Node nor Docker. The second generates a product with two modules, runs every step of its `.factory/recipe.yml` and checks that the guard test reports a planted import across modules. It needs Node 26, pnpm, Docker and the network.
+
+The recipe runs Node on the host and PostgreSQL in Docker. `docker-compose.factory.yml` publishes the database on a free port of 127.0.0.1 that Docker picks, so a second stack does not clash with it. No check builds `template/Dockerfile`.
+
+## Change a dependency
+
+Generate a product, change the version there, run `pnpm install` and copy `package.json` (with its token) and `pnpm-lock.yaml` back into `template/`. Do not run pnpm inside `template/`.

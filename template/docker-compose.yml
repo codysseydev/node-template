@@ -1,0 +1,25 @@
+# The local database. The app itself runs on the host: `pnpm dev`.
+name: {{PRODUCT_SLUG}}
+
+services:
+  postgres:
+    image: postgres:18
+    environment:
+      POSTGRES_USER: app
+      POSTGRES_PASSWORD: app
+      POSTGRES_DB: app
+    ports:
+      - '127.0.0.1:${FORWARD_DB_PORT:-5432}:5432'
+    volumes:
+      # From version 18 on the image keeps its data in a folder per version below this path.
+      - postgres_data:/var/lib/postgresql
+    healthcheck:
+      # 127.0.0.1, not the socket: on its first start the image runs a temporary server that answers
+      # on the socket only, then stops it.
+      test: ['CMD', 'pg_isready', '-h', '127.0.0.1', '-U', 'app', '-d', 'app']
+      interval: 3s
+      timeout: 5s
+      retries: 30
+
+volumes:
+  postgres_data:

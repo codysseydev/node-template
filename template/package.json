@@ -17,7 +17,7 @@
   "scripts": {
     "start": "node --disable-sigusr1 --disable-proto=delete src/main.ts",
     "dev": "node --env-file=.env --watch src/main.ts",
-    "migrate": "node scripts/migrate.ts",
+    "migrate": "node --env-file-if-exists=.env scripts/migrate.ts",
     "typecheck": "tsc --noEmit",
     "lint": "oxlint",
     "format": "prettier --check .",

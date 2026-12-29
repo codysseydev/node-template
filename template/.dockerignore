@@ -1,0 +1,14 @@
+.git
+.github
+.claude
+.factory
+node_modules
+**/node_modules
+**/.env*
+coverage
+docs
+test
+**/tests
+**/*.test.ts
+docker-compose*.yml
+Dockerfile
