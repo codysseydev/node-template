@@ -2,7 +2,7 @@ import { spawnSync } from 'node:child_process';
 import { mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, parse } from 'node:path';
-import { sql } from 'kysely';
+import { sql, type Kysely } from 'kysely';
 import { Client } from 'pg';
 import { afterEach, beforeEach, expect, it, onTestFinished, vi } from 'vitest';
 import { TEST_ENVIRONMENT, testConfig } from '../../test/support/environment.ts';
@@ -24,6 +24,34 @@ beforeEach(async () => {
 afterEach(async () => {
   await empty.drop();
 });
+
+const LOST_IDLE = { level: 'warn', message: 'An idle database connection was lost' };
+const LOST_IN_USE = { level: 'warn', message: 'A database connection in use was lost' };
+
+/** A pool with one connection, so the next query gets the same one unless the pool dropped it. */
+function open(url: string, settings: { queryTimeoutMs?: number } = {}) {
+  const logger = new RecordingLogger();
+  const database = openDatabase({ ...testConfig(url).database, poolSize: 1, ...settings }, logger);
+  onTestFinished(() => database.destroy());
+  return { database, logger };
+}
+
+async function connectionId(database: Kysely<unknown>): Promise<number | undefined> {
+  const { rows } = await sql<{ pid: number }>`select pg_backend_pid() as pid`.execute(database);
+  return rows[0]?.pid;
+}
+
+/** Ends connections on the server, as a restart does, and returns how many. */
+async function terminateConnections(condition = 'true'): Promise<number | null> {
+  const admin = new Client({ connectionString: empty.url });
+  await admin.connect();
+  const { rowCount } = await admin.query(
+    `select pg_terminate_backend(pid) from pg_stat_activity
+     where datname = current_database() and pid <> pg_backend_pid() and ${condition}`,
+  );
+  await admin.end();
+  return rowCount;
+}
 
 function migrate(databaseUrl: string) {
   const run = spawnSync(process.execPath, ['scripts/migrate.ts'], {
@@ -69,46 +97,90 @@ it('exits with an error when the database is not reachable', () => {
   expect(migrate(TEST_ENVIRONMENT.DATABASE_URL)).toEqual({ code: 1, output: '' });
 });
 
-it('stops a query after the time limit', async () => {
-  const settings = { ...testConfig(empty.url).database, queryTimeoutMs: 100 };
-  const database = openDatabase(settings, new RecordingLogger());
-  await expect(sql`select pg_sleep(5)`.execute(database)).rejects.toThrow(/timeout/i);
-  await database.destroy();
+it('lets the server stop a slow query, and keeps the connection', async () => {
+  const { database, logger } = open(empty.url, { queryTimeoutMs: 100 });
+  const before = await connectionId(database);
+
+  await expect(sql`select pg_sleep(5)`.execute(database)).rejects.toThrow('statement timeout');
+
+  expect(await connectionId(database)).toBe(before);
+  expect(logger.lines).toEqual([]);
 });
 
 it('drops a connection that stops answering, so the next query gets a new one', async () => {
-  const { hostname, port } = new URL(empty.url);
-  const proxy = await startProxy({ host: hostname, port: Number(port) });
-  const url = new URL(empty.url);
-  url.host = `127.0.0.1:${proxy.port}`;
-  const settings = { ...testConfig(url.href).database, poolSize: 1, queryTimeoutMs: 300 };
-  const database = openDatabase(settings, new RecordingLogger());
-  onTestFinished(() => database.destroy());
-  const ask = () => sql`select 1 as one`.execute(database);
-  await ask();
+  const proxy = await startProxy(empty.url);
+  const { database, logger } = open(proxy.url, { queryTimeoutMs: 300 });
+  const before = await connectionId(database);
 
   proxy.freezeOpenConnections();
 
-  await expect(ask()).rejects.toThrow('Query read timeout');
-  expect((await ask()).rows).toEqual([{ one: 1 }]);
+  await expect(connectionId(database)).rejects.toThrow('Query read timeout');
+  expect(await connectionId(database)).not.toBe(before);
+  expect(logger.lines).toEqual([LOST_IN_USE]);
+});
+
+it('gives up a transaction on a frozen connection after one time limit', async () => {
+  const proxy = await startProxy(empty.url);
+  const { database, logger } = open(proxy.url, { queryTimeoutMs: 300 });
+  let started = 0;
+
+  const transaction = database.transaction().execute(async (trx) => {
+    await connectionId(trx);
+    proxy.freezeOpenConnections();
+    started = performance.now();
+    await connectionId(trx);
+  });
+
+  await expect(transaction).rejects.toThrow('Query read timeout');
+  // The limit and the margin for the answer are 1300 ms. A rollback that waits as well makes it 2600.
+  expect(performance.now() - started).toBeLessThan(2200);
+  expect(logger.lines).toEqual([LOST_IN_USE]);
+});
+
+it('survives the end of a connection during a query, and hands the next one a new connection', async () => {
+  const { database, logger } = open(empty.url);
+
+  const running = sql`select pg_sleep(5)`.execute(database);
+  const waiting = connectionId(database);
+  const outcome = running.catch((error: unknown) => error);
+  await vi.waitFor(async () => {
+    expect(await terminateConnections("query like 'select pg_sleep%'")).toBe(1);
+  });
+
+  expect(String(await outcome)).toContain('terminating connection');
+  expect(await waiting).toBeGreaterThan(0);
+  expect(logger.lines).toEqual([LOST_IN_USE]);
+});
+
+it('survives the end of a connection between two queries of a transaction', async () => {
+  const { database, logger } = open(empty.url);
+
+  const transaction = database.transaction().execute(async (trx) => {
+    await connectionId(trx);
+    expect(await terminateConnections()).toBe(1);
+    await vi.waitFor(() => {
+      expect(logger.lines).toEqual([LOST_IN_USE]);
+    });
+    await connectionId(trx);
+  });
+
+  await expect(transaction).rejects.toThrow('terminating connection');
+  expect(await connectionId(database)).toBeGreaterThan(0);
+  expect(logger.lines).toEqual([LOST_IN_USE]);
 });
 
 it('keeps a connection on which the server answered with an error', async () => {
-  const settings = { ...testConfig(empty.url).database, poolSize: 1 };
-  const database = openDatabase(settings, new RecordingLogger());
-  onTestFinished(() => database.destroy());
-  const connection = async () => (await sql`select pg_backend_pid() as pid`.execute(database)).rows;
-  const before = await connection();
+  const { database, logger } = open(empty.url);
+  const before = await connectionId(database);
 
   await expect(sql`select 1 / 0`.execute(database)).rejects.toThrow('division by zero');
 
-  expect(await connection()).toEqual(before);
+  expect(await connectionId(database)).toBe(before);
+  expect(logger.lines).toEqual([]);
 });
 
 it('can stop a running query on the server when its caller gives up', async () => {
-  const settings = { ...testConfig(empty.url).database, poolSize: 1 };
-  const database = openDatabase(settings, new RecordingLogger());
-  onTestFinished(() => database.destroy());
+  const { database } = open(empty.url);
 
   const slow = sql`select pg_sleep(4)`.execute(database, {
     signal: AbortSignal.timeout(200),
@@ -123,24 +195,35 @@ it('can stop a running query on the server when its caller gives up', async () =
   expect(running.rows).toEqual([]);
 });
 
-it('logs a lost idle connection and connects again', async () => {
-  const logger = new RecordingLogger();
-  const database = openDatabase(testConfig(empty.url).database, logger);
-  await sql`select 1`.execute(database);
+it('survives the loss of the connection that cancels a query', async () => {
+  const report = vi.spyOn(console, 'error').mockReturnValue();
+  onTestFinished(() => {
+    report.mockRestore();
+  });
+  const proxy = await startProxy(empty.url);
+  const { database } = open(proxy.url);
+  proxy.resetConnectionsThatSend('pg_cancel_backend');
 
-  const admin = new Client({ connectionString: empty.url });
-  await admin.connect();
-  await admin.query(
-    'select pg_terminate_backend(pid) from pg_stat_activity where datname = current_database() and pid <> pg_backend_pid()',
-  );
-  await admin.end();
-  await vi.waitFor(() => {
-    expect(logger.lines).toEqual([
-      { level: 'warn', message: 'An idle database connection was lost' },
-    ]);
+  const slow = sql`select pg_sleep(0.5)`.execute(database, {
+    signal: AbortSignal.timeout(200),
+    inflightQueryAbortStrategy: 'cancel query',
   });
 
-  const { rows } = await sql`select 1 as one`.execute(database);
-  await database.destroy();
-  expect(rows).toEqual([{ one: 1 }]);
+  await expect(slow).rejects.toThrow('aborted');
+  expect(await connectionId(database)).toBeGreaterThan(0);
+  // Kysely reports it here itself.
+  expect(report).toHaveBeenCalledWith(expect.stringContaining('ECONNRESET'));
+});
+
+it('logs a lost idle connection once and connects again', async () => {
+  const { database, logger } = open(empty.url);
+  await connectionId(database);
+
+  expect(await terminateConnections()).toBe(1);
+  await vi.waitFor(() => {
+    expect(logger.lines).toEqual([LOST_IDLE]);
+  });
+
+  expect(await connectionId(database)).toBeGreaterThan(0);
+  expect(logger.lines).toEqual([LOST_IDLE]);
 });

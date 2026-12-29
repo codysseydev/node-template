@@ -39,7 +39,11 @@ A thrown error becomes a response in one place, `src/shared/error-response.ts`:
 
 The app opens a pool on the first query, so it starts without a database, and the health endpoint then reports `database_reachable: false`. Every connection and query has a time limit from the config.
 
-A query that fails without an answer of the server takes its connection out of the pool (`src/persistence/database.ts`). An unused connection is closed after 10 seconds. After a silent loss of the network or a failover, each dead connection therefore fails at most one request or transaction, and all of them are gone after 10 seconds plus `DATABASE_QUERY_TIMEOUT_MS`.
+`DATABASE_QUERY_TIMEOUT_MS` is the limit of the server. The client waits one second longer, so the server stops a slow query itself and the connection stays usable.
+
+A connection that breaks, that the server ends or that gives no answer in time leaves the pool, and one line in the log says so. Each lost connection fails at most one request or transaction, and the process keeps running when PostgreSQL restarts. An unused connection is closed after 10 seconds. After a silent loss of the network, all dead connections are therefore gone after 11 seconds plus `DATABASE_QUERY_TIMEOUT_MS`, which is 16 seconds with the values of `.env.example`.
+
+The code is `PooledConnection` in `src/persistence/database.ts`. It is not tested with the streams of Kysely: they need the package `pg-cursor`, which this app does not install.
 
 Migrations are TypeScript files in `src/persistence/migrations/` with an `up` function. Kysely records each one in the database and applies the missing ones in the order of their names. A name starts with the UTC time at which the file was made, so two branches do not take the same number. A migration that merges after a newer one is still applied (`allowUnorderedMigrations`). On a fresh database it runs before the newer one, so a migration that needs another branch waits until that one is merged. There is no `down`: a mistake is repaired by the next migration.
 
