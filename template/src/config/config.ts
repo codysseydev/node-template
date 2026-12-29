@@ -19,6 +19,12 @@ const wholeNumber = z
   .regex(/^\d+$/, { message: 'must be a whole number' })
   .transform(Number);
 const positive = wholeNumber.refine((value) => value > 0, { message: 'must be above 0' });
+/** The largest delay of a timer in Node, which fires a longer one at once, and of a PostgreSQL time limit. */
+const MAX_INT32 = 2_147_483_647;
+/** The largest `max_connections` of PostgreSQL. */
+const MAX_CONNECTIONS = 262_143;
+const upTo = (limit: number) =>
+  positive.refine((value) => value <= limit, { message: `must be at most ${limit}` });
 
 const environmentSchema = z.object({
   APP_NAME: z.string().min(1),
@@ -26,14 +32,14 @@ const environmentSchema = z.object({
   HOST: z.string().min(1),
   PORT: wholeNumber.refine((value) => value <= 65_535, { message: 'must be a TCP port' }),
   FRONTEND_ORIGIN: origin,
-  HTTP_BODY_LIMIT_BYTES: positive,
-  HTTP_REQUEST_TIMEOUT_MS: positive,
+  HTTP_BODY_LIMIT_BYTES: upTo(MAX_INT32),
+  HTTP_REQUEST_TIMEOUT_MS: upTo(MAX_INT32),
   DATABASE_URL: postgresUrl,
-  DATABASE_POOL_SIZE: positive,
-  DATABASE_CONNECT_TIMEOUT_MS: positive,
-  DATABASE_QUERY_TIMEOUT_MS: positive,
-  DATABASE_MIGRATION_TIMEOUT_MS: positive,
-  SHUTDOWN_DEADLINE_MS: positive,
+  DATABASE_POOL_SIZE: upTo(MAX_CONNECTIONS),
+  DATABASE_CONNECT_TIMEOUT_MS: upTo(MAX_INT32),
+  DATABASE_QUERY_TIMEOUT_MS: upTo(MAX_INT32),
+  DATABASE_MIGRATION_TIMEOUT_MS: upTo(MAX_INT32),
+  SHUTDOWN_DEADLINE_MS: upTo(MAX_INT32),
 });
 
 export type Config = {

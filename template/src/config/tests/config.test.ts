@@ -26,6 +26,10 @@ it.each([
   ['FRONTEND_ORIGIN', 'ftp://localhost', 'must be one http(s) origin'],
   ['DATABASE_URL', 'mysql://app:app@localhost/app', 'must be a postgres:// URL'],
   ['DATABASE_POOL_SIZE', '0', 'must be above 0'],
+  ['DATABASE_POOL_SIZE', '262144', 'must be at most 262143'],
+  ['SHUTDOWN_DEADLINE_MS', '2147483648', 'must be at most 2147483647'],
+  ['HTTP_REQUEST_TIMEOUT_MS', '2147483648', 'must be at most 2147483647'],
+  ['HTTP_BODY_LIMIT_BYTES', '2147483648', 'must be at most 2147483647'],
 ])('refuses %s=%s', (name, value, message) => {
   vi.stubEnv(name, value);
   expect(() => readConfig()).toThrow(`${name}: ${message}`);

@@ -1,11 +1,13 @@
 import { once } from 'node:events';
 import { request } from 'node:http';
+import { connect } from 'node:net';
 import { text } from 'node:stream/consumers';
 import { afterEach, beforeEach, expect, it } from 'vitest';
 import { z } from 'zod';
 import type { FastifyInstance } from 'fastify';
+import { portOf } from '../../../test/support/ports.ts';
 import { RecordingLogger } from '../../../test/support/recording-logger.ts';
-import { createHttpApp } from '../http-app.ts';
+import { createHttpApp, type HttpAppOptions } from '../http-app.ts';
 import { parseInput } from '../parse-input.ts';
 
 const ORIGIN = 'http://localhost:3000';
@@ -18,16 +20,18 @@ let url: string;
 let logger: RecordingLogger;
 let handled: unknown[];
 
+const options = (): HttpAppOptions => ({
+  frontendOrigin: ORIGIN,
+  bodyLimitBytes: 100,
+  requestTimeoutMs: 5000,
+  domainErrors: [{ error: NoteNotFound, status: 404 }],
+  logger,
+});
+
 beforeEach(async () => {
   logger = new RecordingLogger();
   handled = [];
-  http = await createHttpApp({
-    frontendOrigin: ORIGIN,
-    bodyLimitBytes: 100,
-    requestTimeoutMs: 5000,
-    domainErrors: [{ error: NoteNotFound, status: 404 }],
-    logger,
-  });
+  http = await createHttpApp(options());
   const schema = z.object({ title: z.string().min(1) });
   http.post('/notes', async ({ body }) => {
     const note = parseInput(schema, body);
@@ -137,9 +141,52 @@ it.each([{ 'content-length': '200' }, { 'transfer-encoding': 'chunked' }])(
   },
 );
 
-it('sets the time limits of the server', () => {
-  expect(http.server.requestTimeout).toBe(5000);
-  expect(http.server.headersTimeout).toBeGreaterThan(0);
+it.each([
+  ['its headers', 'POST /notes HTTP/1.1\r\nHost: a\r\n'],
+  ['its body', 'POST /notes HTTP/1.1\r\nHost: a\r\nContent-Type: application/json\r\nContent-Length: 50\r\n\r\n{'],
+])('ends a request that stops in %s soon after the time limit', async (_part, start) => {
+  await http.close();
+  http = await createHttpApp({ ...options(), requestTimeoutMs: 500 });
+  http.post('/notes', async () => ({}));
+  url = await http.listen({ host: '127.0.0.1', port: 0 });
+  const socket = connect(portOf(http.server), '127.0.0.1');
+  const started = performance.now();
+  socket.write(start);
+  socket.resume();
+  await once(socket, 'close');
+
+  const waited = performance.now() - started;
+  expect(waited).toBeGreaterThan(400);
+  expect(waited).toBeLessThan(3000);
+  expect(logger.lines).toEqual([]);
+});
+
+it('does not log a client that leaves during its request as an error', async () => {
+  await http.close();
+  http = await createHttpApp(options());
+  const failed = Promise.withResolvers<void>();
+  http.addHook('onError', async () => {
+    failed.resolve();
+  });
+  http.post('/notes', async (incoming) => {
+    handled.push(incoming.body);
+  });
+  await http.listen({ host: '127.0.0.1', port: 0 });
+  const socket = connect(portOf(http.server), '127.0.0.1');
+  socket.write(
+    'POST /notes HTTP/1.1\r\nHost: a\r\nContent-Type: application/json\r\nContent-Length: 50\r\n\r\n{',
+  );
+  await once(http.server, 'request');
+  socket.destroy();
+  await failed.promise;
+  await new Promise((resolve) => setImmediate(resolve));
+
+  expect(logger.lines).toEqual([]);
+  expect(handled).toEqual([]);
+});
+
+it('answers a bare OPTIONS request without an error', async () => {
+  expect((await fetch(`${url}/notes`, { method: 'OPTIONS' })).status).toBe(204);
 });
 
 it('lets the frontend origin, and no other, read a response with cookies', async () => {
@@ -158,13 +205,7 @@ it('closes a keep-alive connection after the response it sends during a drain', 
   const entered = Promise.withResolvers<void>();
   const release = Promise.withResolvers<void>();
   await http.close();
-  http = await createHttpApp({
-    frontendOrigin: ORIGIN,
-    bodyLimitBytes: 100,
-    requestTimeoutMs: 5000,
-    domainErrors: [],
-    logger,
-  });
+  http = await createHttpApp(options());
   http.get('/slow', async () => {
     entered.resolve();
     await release.promise;
