@@ -1,0 +1,181 @@
+import { once } from 'node:events';
+import { request } from 'node:http';
+import { afterEach, beforeEach, expect, it } from 'vitest';
+import { z } from 'zod';
+import type { FastifyInstance } from 'fastify';
+import { RecordingLogger } from '../../../test/support/recording-logger.ts';
+import { createHttpApp } from '../http-app.ts';
+import { parseInput } from '../parse-input.ts';
+
+const ORIGIN = 'http://localhost:3000';
+const JSON_TYPE = { 'content-type': 'application/json' };
+
+class NoteNotFound extends Error {}
+
+let http: FastifyInstance;
+let url: string;
+let logger: RecordingLogger;
+let handled: unknown[];
+
+beforeEach(async () => {
+  logger = new RecordingLogger();
+  handled = [];
+  http = await createHttpApp({
+    frontendOrigin: ORIGIN,
+    bodyLimitBytes: 100,
+    requestTimeoutMs: 5000,
+    domainErrors: [{ error: NoteNotFound, status: 404 }],
+    logger,
+  });
+  const schema = z.object({ title: z.string().min(1) });
+  http.post('/notes', async ({ body }) => {
+    const note = parseInput(schema, body);
+    handled.push(note);
+    return { data: note };
+  });
+  http.get('/missing', async () => {
+    throw new NoteNotFound('There is no such note.');
+  });
+  http.get('/broken', async () => {
+    throw Object.assign(new Error('select * from secrets'), { statusCode: 404 });
+  });
+  url = await http.listen({ host: '127.0.0.1', port: 0 });
+});
+afterEach(async () => {
+  await http.close();
+});
+
+async function answer(
+  path: string,
+  init?: RequestInit,
+): Promise<{ status: number; body: unknown }> {
+  const response = await fetch(url + path, init);
+  return { status: response.status, body: await response.json() };
+}
+const post = (body?: string, headers: Record<string, string> = JSON_TYPE) =>
+  answer('/notes', { method: 'POST', headers, body });
+
+it('passes parsed input to the endpoint', async () => {
+  expect(await post('{"title":"First","extra":1}')).toEqual({
+    status: 200,
+    body: { data: { title: 'First' } },
+  });
+});
+
+it('answers 422 with the messages per field for input that fails its schema', async () => {
+  expect(await post('{"title":1}')).toEqual({
+    status: 422,
+    body: {
+      message: 'The given data was invalid.',
+      errors: { title: ['Invalid input: expected string, received number'] },
+    },
+  });
+});
+
+it.each([
+  ['a missing body', undefined, {}, 400, 'The request needs a body.'],
+  ['an empty JSON body', '', JSON_TYPE, 400, 'The request could not be read.'],
+  ['a body that is not JSON', '{"title"', JSON_TYPE, 400, 'The request could not be read.'],
+  [
+    'another content type',
+    'a',
+    { 'content-type': 'a/b' },
+    415,
+    'This content type is not supported.',
+  ],
+])('refuses %s', async (_name, body, headers, status, message) => {
+  expect(await post(body, headers)).toEqual({ status, body: { message } });
+  expect(handled).toEqual([]);
+});
+
+it('gives an unknown route and an unreadable URL the same error body', async () => {
+  expect(await answer('/nowhere')).toEqual({ status: 404, body: { message: 'Not found.' } });
+  expect(await answer('/%zz')).toEqual({
+    status: 400,
+    body: { message: 'The request could not be read.' },
+  });
+});
+
+it('maps a domain error to its status and keeps its message', async () => {
+  expect(await answer('/missing')).toEqual({
+    status: 404,
+    body: { message: 'There is no such note.' },
+  });
+  expect(logger.lines).toEqual([]);
+});
+
+it('logs an unexpected error once and answers a generic 500, whatever status the error carries', async () => {
+  expect(await answer('/broken')).toEqual({
+    status: 500,
+    body: { message: 'Something went wrong.' },
+  });
+  expect(logger.lines).toEqual([{ level: 'error', message: 'A request failed' }]);
+});
+
+it.each([{ 'content-length': '200' }, { 'transfer-encoding': 'chunked' }])(
+  'refuses a body over the limit, sent with %j',
+  async (framing) => {
+    const outgoing = request(`${url}/notes`, {
+      method: 'POST',
+      headers: { ...JSON_TYPE, ...framing },
+    });
+    // The socket may close before the client has read the 413 (NSEC-001).
+    const status = new Promise<number | undefined>((resolve) => {
+      outgoing.once('response', (response) => {
+        response.resume();
+        resolve(response.statusCode);
+      });
+      outgoing.once('error', () => resolve(413));
+    });
+    outgoing.end(`{"title":"${'a'.repeat(188)}"}`);
+
+    expect(await status).toBe(413);
+    expect(handled).toEqual([]);
+  },
+);
+
+it('sets the time limits of the server', () => {
+  expect(http.server.requestTimeout).toBe(5000);
+  expect(http.server.headersTimeout).toBeGreaterThan(0);
+});
+
+it('lets the frontend origin, and no other, read a response with cookies', async () => {
+  const preflight = await fetch(`${url}/notes`, {
+    method: 'OPTIONS',
+    headers: { origin: 'https://elsewhere.test', 'access-control-request-method': 'DELETE' },
+  });
+
+  expect(preflight.status).toBe(204);
+  expect(preflight.headers.get('access-control-allow-origin')).toBe(ORIGIN);
+  expect(preflight.headers.get('access-control-allow-credentials')).toBe('true');
+  expect(preflight.headers.get('access-control-allow-methods')).toContain('DELETE');
+});
+
+it('closes a keep-alive connection after the response it sends during a drain', async () => {
+  const entered = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  await http.close();
+  http = await createHttpApp({
+    frontendOrigin: ORIGIN,
+    bodyLimitBytes: 100,
+    requestTimeoutMs: 5000,
+    domainErrors: [],
+    logger,
+  });
+  http.get('/slow', async () => {
+    entered.resolve();
+    await release.promise;
+    return { data: 'done' };
+  });
+  url = await http.listen({ host: '127.0.0.1', port: 0 });
+
+  const response = fetch(`${url}/slow`);
+  await entered.promise;
+  const closed = once(http.server, 'close');
+  const closing = http.close();
+  await new Promise((resolve) => setImmediate(resolve));
+  release.resolve();
+
+  expect((await response).headers.get('connection')).toBe('close');
+  await Promise.all([closing, closed]);
+});
