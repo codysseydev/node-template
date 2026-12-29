@@ -5,7 +5,7 @@ import {
   type PostgresPoolClient,
   type PostgresQueryResult,
 } from 'kysely';
-import { DatabaseError, Pool } from 'pg';
+import { Client, DatabaseError, Pool } from 'pg';
 import { describeError } from '../shared/describe-error.ts';
 import type { Logger } from '../shared/logger.ts';
 
@@ -38,6 +38,8 @@ export function openDatabase<Tables>(options: DatabaseOptions, logger: Logger): 
   });
   return new Kysely<Tables>({
     dialect: new PostgresDialect({
+      // Stops a running query over a connection of its own, also when the whole pool is busy.
+      controlClient: Client,
       pool: {
         options: pool.options,
         connect: async () => new PooledConnection(await pool.connect()),

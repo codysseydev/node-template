@@ -105,6 +105,24 @@ it('keeps a connection on which the server answered with an error', async () => 
   expect(await connection()).toEqual(before);
 });
 
+it('can stop a running query on the server when its caller gives up', async () => {
+  const settings = { ...testConfig(empty.url).database, poolSize: 1 };
+  const database = openDatabase(settings, new RecordingLogger());
+  onTestFinished(() => database.destroy());
+
+  const slow = sql`select pg_sleep(4)`.execute(database, {
+    signal: AbortSignal.timeout(200),
+    inflightQueryAbortStrategy: 'cancel query',
+  });
+
+  await expect(slow).rejects.toThrow('aborted');
+  const running = await sql`
+    select 1 from pg_stat_activity
+    where datname = current_database() and query like 'select pg_sleep%' and state = 'active'
+  `.execute(database);
+  expect(running.rows).toEqual([]);
+});
+
 it('logs a lost idle connection and connects again', async () => {
   const logger = new RecordingLogger();
   const database = openDatabase(testConfig(empty.url).database, logger);
