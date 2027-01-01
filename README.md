@@ -74,9 +74,10 @@ The first command needs neither Node nor Docker. It fetches the pinned commit of
 
 The recipe runs Node on the host and PostgreSQL in Docker. `docker-compose.factory.yml` publishes the database on a free port of 127.0.0.1 that Docker picks, so a stack of another product does not clash with it. The Compose project is `<slug>-factory`, as in [laravel-template](https://github.com/codysseydev/laravel-template) and [symfony-template](https://github.com/codysseydev/symfony-template). Two worktrees of one product share it, and the `down` step of one run removes the database of the other, so run the recipe of a product in one worktree at a time.
 
+No check builds `template/Dockerfile`. It was built by hand on macOS on 2027-01-01: the image of a sample product started, applied the migration and answered on `/api/health/status` with and without a database. Repeat this after a change to the file.
+
 ## Not tested yet
 
-- `template/Dockerfile` has never been built.
 - The GitHub workflows in `template/.github/workflows/` have never run.
 - The database pool is tested with a restart of PostgreSQL and with frozen connections, but not with a failover to another server, TLS or PgBouncer.
 - The checks have run on macOS only.
