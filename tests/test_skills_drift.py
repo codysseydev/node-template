@@ -3,9 +3,10 @@
 The comparison with the source reads the commit from KANON_SKILLS_DIR, or without it from a shallow fetch into
 .cache/codyssey-skills. It is skipped only when the source repository cannot be reached."""
 import importlib.util, json, os, re, subprocess, sys, tempfile, unittest
+from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import git_settings  # turns off the background maintenance of Git
+import git_settings  # the Git environment of the test run
 
 REPO = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 SCRIPT = os.path.join(REPO, "scripts", "sync-skills.py")
@@ -55,6 +56,7 @@ class SyncTest(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
+        self.tmp = tmp.name
         self.src, self.skills, self.manifest = (os.path.join(tmp.name, n) for n in ("src", "skills", "manifest.json"))
         self.write(self.src, sync_skills.STACK_SETS, json.dumps({"exclude": {"dirs": ["fixtures"], "suffixes": [".test.mjs"]}}))
         self.write(self.src, "kanon/a/SKILL.md", "# A\r\n")
@@ -74,14 +76,21 @@ class SyncTest(unittest.TestCase):
         with open(path, "w", encoding="utf-8", newline="") as f:
             f.write(text)
 
-    def git(self, *args):
+    def git(self, *args, cwd=None):
         return subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.test", "-c", "commit.gpgsign=false",
-                               "-c", "core.autocrlf=false", *args], cwd=self.src, check=True, capture_output=True, text=True).stdout.strip()
+                               "-c", "core.autocrlf=false", *args], cwd=cwd or self.src, check=True, capture_output=True, text=True).stdout.strip()
 
-    def commit(self):
-        self.git("add", "-A")
-        self.git("commit", "--quiet", "-m", "x")
-        return self.git("rev-parse", "HEAD")
+    def commit(self, cwd=None):
+        self.git("add", "-A", cwd=cwd)
+        self.git("commit", "--quiet", "-m", "x", cwd=cwd)
+        return self.git("rev-parse", "HEAD", cwd=cwd)
+
+    def repository_of_a_hook(self):
+        """Another repository, and the environment of a hook that Git runs in it. Returns its path, commit and environment."""
+        other = os.path.join(self.tmp, "other")
+        self.write(other, "mine.txt", "mine")
+        self.git("init", "--quiet", cwd=other)
+        return other, self.commit(other), mock.patch.dict(os.environ, {"GIT_DIR": os.path.join(other, ".git")})
 
     def sync(self, commit, update=False):
         return sync_skills.sync(self.src, commit, self.skills, self.manifest, update)
@@ -109,6 +118,29 @@ class SyncTest(unittest.TestCase):
         self.assertEqual([], self.sync(second, update=True))
         self.assertEqual(["a/SKILL.md", "a/references/new.md"], sync_skills.on_disk(self.skills))
         self.assertEqual(second, sync_skills.load_manifest(self.manifest)["source"]["commit"])
+
+    def test_a_fetch_inside_a_git_hook_leaves_the_repository_of_the_hook_alone(self):
+        self.write(self.src, "kanon/a/SKILL.md", "# A, second commit\n")
+        second = self.commit()
+        other, _, hook = self.repository_of_a_hook()
+        git_dir, cache = os.path.join(other, ".git"), os.path.join(self.tmp, "cache")
+        before = {name: sync_skills.read_bytes(os.path.join(git_dir, name)) for name in sync_skills.on_disk(git_dir)}
+        with hook, mock.patch.object(sync_skills, "CACHE", cache), mock.patch.object(sync_skills, "SOURCE_URL", self.src):
+            self.assertEqual(second, sync_skills.fetch(second))
+        after = {name: sync_skills.read_bytes(os.path.join(git_dir, name)) for name in sync_skills.on_disk(git_dir)}
+        self.assertEqual([], sorted(set(after) - set(before)), "new in the repository of the hook")
+        self.assertEqual(before, after)
+        self.assertEqual(second, self.git("rev-parse", "FETCH_HEAD", cwd=cache))
+
+    def test_has_commit_inside_a_git_hook_reads_the_given_repository(self):
+        _, commit, hook = self.repository_of_a_hook()
+        with hook:
+            self.assertEqual((True, False), (sync_skills.has_commit(self.src, self.first), sync_skills.has_commit(self.src, commit)))
+
+    def test_source_files_inside_a_git_hook_reads_the_given_repository(self):
+        _, _, hook = self.repository_of_a_hook()
+        with hook:
+            self.assertEqual({"a/SKILL.md": b"# A\r\n", "a/references/old.md": b"old\n"}, sync_skills.source_files(self.src, self.first, ["a"]))
 
 
 if __name__ == "__main__":
