@@ -37,7 +37,7 @@ python3 scripts/new-repo.py --name "Sample Product" --slug sample-product \
     --pitch "One line." --target ../sample-product --modules Orders,session-packs
 ```
 
-The target must be missing or empty. The script fills the tokens, refuses to finish when a token is left, runs `git init` and makes the first commit. Exit code 2 means bad input. A run that fails removes what it wrote. Then follow the `README.md` of the new repository.
+The target must be missing or empty, and outside this repository. The script fills the tokens, refuses to finish when a token is left, runs `git init` and makes the first commit. Exit code 2 means bad input, a leftover token or a path in the target that another process made first. A run that fails removes the files and folders it made. Files at other paths stay. Then follow the `README.md` of the new repository.
 
 | Flag        | Meaning                                                                                                          |
 | ----------- | ---------------------------------------------------------------------------------------------------------------- |

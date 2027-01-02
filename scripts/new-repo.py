@@ -4,8 +4,14 @@
 Usage: python3 scripts/new-repo.py --name "Sample Product" --slug sample-product \\
            --pitch "One line." --target <dir> [--modules Orders,session-packs] \\
            [--date YYYY-MM-DD] [--no-git]
-Exit code: 2 on bad input or a leftover token, otherwise 0. A run that fails removes what it wrote."""
-import argparse, datetime, json, os, re, shutil, subprocess, sys
+The target must be missing or empty, and outside this repository.
+Exit code: 0 when the repository is made, 2 on bad input, a leftover token or a path in the target that another process
+made first, 1 when a git command or anything else fails.
+A run that fails removes the files it made, `.git` with all it holds, and the folders it made, also those above the
+target. Ctrl-C does the same, but can leave `.git` when it arrives while Git starts. The removal goes by path, so a file
+goes even when another process has changed or replaced it since. Other files stay, and so do the folders that hold them
+and all that is behind a symlink which took the place of a folder. A run that is killed removes nothing."""
+import argparse, contextlib, datetime, json, os, pathlib, re, shutil, signal, subprocess, sys, threading
 
 REPO = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 TEMPLATE = os.path.join(REPO, "template")
@@ -30,9 +36,12 @@ SAMPLE_MODULE = "health"
 REFUSED_MODULES = {"app", "config", "main", "modules", "persistence", "scripts", "shared", "src", "test", "tests"}
 # A module is a business capability, not a technical layer and not a catch-all (NISO-001).
 LAYER_MODULES = {"api", "common", "core", "helpers", "lib", "services", "util", "utils"}
-# Never copied from the template or the module scaffold.
-SKIP_NAMES = {"node_modules", "__pycache__", ".DS_Store"}
+# Never copied from the template or the module scaffold. settings.local.json holds the local settings of Claude Code,
+# which can be private, and the first commit does not follow the ignore file of the user.
+SKIP_NAMES = {"node_modules", "__pycache__", ".DS_Store", "settings.local.json"}
 JSON_SUFFIXES = (".json", ".jsonc")
+# The variables of `git rev-parse --local-env-vars` that hold settings and not the place of a repository.
+GIT_SETTINGS = {"GIT_CONFIG_COUNT", "GIT_CONFIG_PARAMETERS"}
 
 
 class InputError(Exception):
@@ -53,14 +62,71 @@ def substitute_file_text(name, text, tokens):
     return substitute(text, escaped)
 
 
-def copy_symlink(src, dest):
-    if os.path.lexists(dest):
-        os.remove(dest)
-    os.symlink(os.readlink(src), dest)
+class Output:
+    """The paths that one run made, so that a failed run removes these and no others."""
+
+    def __init__(self):
+        # Path -> the function that removes it, in the order in which the paths were made.
+        self.made = {}
+
+    def make(self, path, remove, create, *args):
+        """Calls create(*args), which has to fail when path exists, and returns its result. The path is recorded first, so
+        an interrupt in the middle leaves no file behind. A path that exists already belongs to another process: it is
+        not recorded, and the run stops."""
+        if not os.path.lexists(path):
+            self.made[path] = remove
+            try:
+                return create(*args)
+            except FileExistsError:
+                del self.made[path]
+        raise InputError(f"{path} exists already and is not from this run; refusing to write over it")
+
+    def folder(self, path):
+        # A symlink there now is not the folder that the run made, so make() refuses it.
+        if path not in self.made or os.path.islink(path):
+            self.make(path, os.rmdir, os.mkdir, path)
+
+    def symlink(self, path, destination):
+        self.make(path, os.remove, os.symlink, destination, path)
+
+    def file(self, path, data):
+        with self.make(path, os.remove, open, path, "xb") as f:
+            f.write(data)
+
+    def git_folder(self, path):
+        """An empty `.git` for `git init`, which would take over a repository that is there. Git fills the folder, so it is
+        removed with all it holds, but only after mkdir has shown that the folder is from this run."""
+        self.make(path, os.rmdir, os.mkdir, path)
+        self.made[path] = lambda made: shutil.rmtree(made, ignore_errors=True)
+
+    def remove(self):
+        """Removes the newest path first, so a folder comes after what the run put into it. rmdir keeps a folder that holds
+        files of another process."""
+        for path, remove in reversed(self.made.items()):
+            folder = os.path.dirname(path)
+            # The run made its paths below real folders. A symlink on the way now leads to files of another process.
+            if os.path.realpath(folder) == folder:
+                with contextlib.suppress(OSError):
+                    remove(path)
 
 
-def copy_tree(source, target, tokens):
-    """Copy source into target, substituting tokens in names and text. Existing files are overwritten.
+@contextlib.contextmanager
+def ctrl_c_ignored():
+    """Python lets only the main thread change a signal handler, and only the main thread gets the KeyboardInterrupt."""
+    handler = signal.getsignal(signal.SIGINT)
+    # None is a handler that Python did not set and cannot restore.
+    if handler is None or threading.current_thread() is not threading.main_thread():
+        yield
+        return
+    signal.signal(signal.SIGINT, signal.SIG_IGN)
+    try:
+        yield
+    finally:
+        signal.signal(signal.SIGINT, handler)
+
+
+def copy_tree(source, target, tokens, output):
+    """Copy source into target, substituting tokens in names and text. Nothing is overwritten.
 
     Symlinks are copied as symlinks, never followed: os.walk lists a symlink to a directory in
     `dirs` without descending, and shutil.copy would follow a symlink to a file."""
@@ -68,29 +134,25 @@ def copy_tree(source, target, tokens):
         dirs[:] = sorted(d for d in dirs if d not in SKIP_NAMES)
         rel_root = os.path.relpath(root, source)
         dest_root = target if rel_root == "." else os.path.join(target, substitute(rel_root, tokens))
-        os.makedirs(dest_root, exist_ok=True)
+        if dest_root != target:
+            output.folder(dest_root)
         for name in dirs:
             src = os.path.join(root, name)
             if os.path.islink(src):
-                copy_symlink(src, os.path.join(dest_root, substitute(name, tokens)))
+                output.symlink(os.path.join(dest_root, substitute(name, tokens)), os.readlink(src))
         for name in sorted(files):
             if name in SKIP_NAMES:
                 continue
             src = os.path.join(root, name)
             dest = os.path.join(dest_root, substitute(name, tokens))
             if os.path.islink(src):
-                copy_symlink(src, dest)
+                output.symlink(dest, os.readlink(src))
                 continue
-            if os.path.lexists(dest):
-                os.remove(dest)
-            try:
-                with open(src, encoding="utf-8", newline="") as f:
-                    text = f.read()
-            except UnicodeDecodeError:
-                shutil.copy2(src, dest)
-                continue
-            with open(dest, "w", encoding="utf-8", newline="") as f:
-                f.write(substitute_file_text(name, text, tokens))
+            with open(src, "rb") as f:
+                data = f.read()
+            with contextlib.suppress(UnicodeDecodeError):
+                data = substitute_file_text(name, data.decode("utf-8"), tokens).encode("utf-8")
+            output.file(dest, data)
             shutil.copymode(src, dest)
 
 
@@ -180,8 +242,15 @@ def validate(args):
     return parse_modules(args.modules)
 
 
+def git_environment():
+    """The environment without the variables that point Git to another repository. Git sets them while it runs a hook."""
+    listed = subprocess.run(["git", "rev-parse", "--local-env-vars"], check=True, stdout=subprocess.PIPE, text=True).stdout
+    dropped = set(listed.split()) - GIT_SETTINGS
+    return {key: value for key, value in os.environ.items() if key not in dropped}
+
+
 def run_git(target, *args):
-    subprocess.run(["git", *args], cwd=target, check=True, stdout=subprocess.DEVNULL)
+    subprocess.run(["git", *args], cwd=target, env=git_environment(), check=True, stdout=subprocess.DEVNULL)
 
 
 def main(argv=None):
@@ -200,31 +269,39 @@ def main(argv=None):
     except InputError as e:
         print(f"error: {e}", file=sys.stderr)
         return 2
-    target = os.path.abspath(args.target)
+    target = os.path.realpath(args.target)
+    folders = [target, *map(str, pathlib.Path(target).parents)]
+    # samefile, because the same folder can be written in another letter case.
+    if any(os.path.exists(folder) and os.path.samefile(folder, REPO) for folder in folders):
+        print(f"error: {target} is inside the template repository; choose a directory outside of it", file=sys.stderr)
+        return 2
     if os.path.exists(target) and (not os.path.isdir(target) or os.listdir(target)):
         print(f"error: {target} exists and is not an empty directory; refusing to write into it", file=sys.stderr)
         return 2
 
     tokens = {"{{PRODUCT_NAME}}": args.name, "{{PRODUCT_SLUG}}": args.slug,
               "{{PRODUCT_PITCH}}": args.pitch, "{{DATE}}": args.date}
-    existed = os.path.isdir(target)
+    output = Output()
     try:
-        os.makedirs(target, exist_ok=True)
-        copy_tree(TEMPLATE, target, tokens)
+        for folder in reversed(folders):
+            if not os.path.isdir(folder):
+                output.folder(folder)
+        copy_tree(TEMPLATE, target, tokens, output)
         for module in modules:
-            copy_tree(MODULE_TEMPLATE, target, {**tokens, "{{MODULE}}": module})
+            copy_tree(MODULE_TEMPLATE, target, {**tokens, "{{MODULE}}": module}, output)
         left = leftover_tokens(target)
         if left:
             raise InputError("unreplaced {{ tokens remain in: " + ", ".join(left))
         if not args.no_git:
+            output.git_folder(os.path.join(target, ".git"))
             run_git(target, "init", "-b", "main")
-            run_git(target, "add", "-A")
+            # Without the ignore file of the user, which may list files of the template such as CLAUDE.md.
+            run_git(target, "-c", f"core.excludesFile={os.devnull}", "add", "-A")
             run_git(target, "commit", "-m", f"Create the {args.name} backend repo from the Node.js template")
     except BaseException as e:
-        # The target was missing or empty before, so everything in it comes from this run.
-        shutil.rmtree(target, ignore_errors=True)
-        if existed:
-            os.makedirs(target, exist_ok=True)
+        # The target was empty before, but another process may have written into it since. So only what the run made goes.
+        with ctrl_c_ignored():
+            output.remove()
         if isinstance(e, InputError):
             print(f"error: {e}", file=sys.stderr)
             return 2

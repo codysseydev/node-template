@@ -24,19 +24,29 @@ SKILLS = os.path.join(REPO, "template", ".claude", "skills")
 CACHE = os.path.join(REPO, ".cache", "codyssey-skills")
 STACK_SETS = "playbooks/scripts/stack-sets.json"
 SOURCE_URL = "https://github.com/codysseydev/codyssey-skills"
+# The variables of `git rev-parse --local-env-vars` that hold settings and not the place of a repository.
+GIT_SETTINGS = {"GIT_CONFIG_COUNT", "GIT_CONFIG_PARAMETERS"}
 
 
 def sha256(data):
     return hashlib.sha256(data).hexdigest()
 
 
+def git_environment():
+    """The environment without the variables that point Git to another repository. Git sets them while it runs a hook.
+    scripts/new-repo.py has the same function: each script is one file that runs by its path."""
+    listed = subprocess.run(["git", "rev-parse", "--local-env-vars"], check=True, capture_output=True).stdout.decode()
+    dropped = set(listed.split()) - GIT_SETTINGS
+    return {key: value for key, value in os.environ.items() if key not in dropped}
+
+
 def git(*args, cwd):
-    return subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True).stdout
+    return subprocess.run(["git", *args], cwd=cwd, env=git_environment(), check=True, capture_output=True).stdout
 
 
 def has_commit(repo, commit):
     return os.path.isdir(repo) and subprocess.run(
-        ["git", "cat-file", "-e", commit + "^{commit}"], cwd=repo, capture_output=True).returncode == 0
+        ["git", "cat-file", "-e", commit + "^{commit}"], cwd=repo, env=git_environment(), capture_output=True).returncode == 0
 
 
 def load_manifest(path=MANIFEST):
