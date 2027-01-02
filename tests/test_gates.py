@@ -5,7 +5,7 @@ Needs Node 26, pnpm, Docker and the network, and takes about a minute, so it onl
 import os, re, subprocess, sys, tempfile, time, unittest
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import git_settings  # turns off the background maintenance of Git
+import git_settings  # the Git environment of the test run
 
 REPO = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 SCRIPT = os.path.join(REPO, "scripts", "new-repo.py")
