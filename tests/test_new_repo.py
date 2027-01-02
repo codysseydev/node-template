@@ -40,13 +40,20 @@ def everything_in(root):
     return found
 
 
+def git(*args, cwd):
+    """Without the ignore file of the user, which Git also reads from its default place."""
+    return subprocess.run(["git", "-c", f"core.excludesFile={os.devnull}", *args], cwd=cwd, env={**os.environ, **GIT_ENV},
+                          capture_output=True, text=True, check=True).stdout
+
+
 def tracked_files(root):
-    """Relative paths of the files in root, without the folders that new-repo.py never copies."""
-    found = []
-    for base, dirs, names in os.walk(root):
-        dirs[:] = [d for d in dirs if d not in new_repo.SKIP_NAMES and d != ".git"]
-        found += [os.path.relpath(os.path.join(base, n), root) for n in names if n not in new_repo.SKIP_NAMES]
-    return sorted(found)
+    """Relative paths of the files below root that Git tracks, for a folder of the template."""
+    return sorted(git("ls-files", "-z", cwd=root).split("\0")[:-1])
+
+
+def files_in(root):
+    """Relative paths of all files below root without .git, for a product: a file that does not belong there shows up."""
+    return sorted(path for path, data in everything_in(root).items() if data is not None and path.split(os.sep)[0] != ".git")
 
 
 class NewRepoTest(unittest.TestCase):
@@ -76,8 +83,7 @@ class NewRepoTest(unittest.TestCase):
         self.assertFalse(os.path.exists(self.target))
 
     def git(self, *args, cwd=None):
-        return subprocess.run(["git", *args], cwd=cwd or self.target, env={**os.environ, **GIT_ENV}, capture_output=True,
-                              text=True, check=True).stdout
+        return git(*args, cwd=cwd or self.target)
 
     def failing_git(self, script=""):
         """The environment for a run whose commit fails: every commit runs a hook that ends with exit 1. The setting comes
@@ -109,15 +115,27 @@ class NewRepoTest(unittest.TestCase):
         self.assertEqual(2, code, err)
         self.assertIn(f"error: {os.path.join(os.path.realpath(self.target), path)} exists already and is not from this run", err)
 
+    def template(self, files):
+        """Uses a folder with these files as the template. Like the real one, it is in a Git repository that tracks them."""
+        clone = os.path.join(self.tmp.name, "clone")
+        template = os.path.join(clone, "template")
+        for path, text in {"package.json": '{"dependencies": {}, "devDependencies": {}}', **files}.items():
+            write(os.path.join(template, path), text)
+        git("init", "--quiet", cwd=clone)
+        git("add", "-A", cwd=template)
+        patch = mock.patch.object(new_repo, "TEMPLATE", template)
+        patch.start()
+        self.addCleanup(patch.stop)
+        return template
+
     def small_template(self):
         """A template with a file in the root, one in a folder, one that is not text and a symlink."""
-        template = os.path.join(self.tmp.name, "template")
-        write(os.path.join(template, "package.json"), '{"dependencies": {}, "devDependencies": {}}')
-        write(os.path.join(template, "src", "a.txt"), "{{PRODUCT_NAME}}")
+        template = self.template({"src/a.txt": "{{PRODUCT_NAME}}"})
         with open(os.path.join(template, "src", "logo.bin"), "wb") as f:
             f.write(b"\xff\x00")
         os.symlink("package.json", os.path.join(template, "link"))
-        return mock.patch.object(new_repo, "TEMPLATE", template)
+        git("add", "-A", cwd=template)
+        return template
 
     def interrupted_run(self, line):
         """Runs the script and raises KeyboardInterrupt before the given line that it executes, counted from the first line
@@ -137,7 +155,8 @@ class NewRepoTest(unittest.TestCase):
                     raise KeyboardInterrupt
             return trace
         previous = sys.gettrace()
-        with warnings.catch_warnings():
+        # git_environment makes no file, and its loop has a line for every variable of the machine.
+        with warnings.catch_warnings(), mock.patch.object(new_repo, "git_environment", lambda: dict(os.environ)):
             # An interrupt right after open() leaves the closing of the file to Python.
             warnings.simplefilter("ignore", ResourceWarning)
             sys.settrace(trace)
@@ -152,8 +171,8 @@ class NewRepoTest(unittest.TestCase):
     def test_copies_every_template_file_and_leaves_no_token(self):
         out = self.build()
         self.assertIn("Modules: health\n", out)
-        self.assertEqual(tracked_files(new_repo.TEMPLATE), tracked_files(self.target))
-        for rel in tracked_files(self.target):
+        self.assertEqual(tracked_files(new_repo.TEMPLATE), files_in(self.target))
+        for rel in files_in(self.target):
             self.assertIsNone(TOKEN_RE.search(rel + read(self.target, rel)), rel)
 
     def test_fills_the_name_slug_pitch_and_date(self):
@@ -185,7 +204,7 @@ class NewRepoTest(unittest.TestCase):
         modules = os.path.join(self.target, "src", "modules")
         self.assertEqual(["api-keys", "health", "orders", "session-packs"], sorted(os.listdir(modules)))
         # A module that nobody calls has no index.ts (NISO-007).
-        self.assertEqual(["README.md"], tracked_files(os.path.join(modules, "session-packs")))
+        self.assertEqual(["README.md"], files_in(os.path.join(modules, "session-packs")))
         self.assertTrue(read(modules, "session-packs", "README.md").startswith("# session-packs\n"))
 
     def test_refuses_bad_module_names(self):
@@ -234,14 +253,8 @@ class NewRepoTest(unittest.TestCase):
         self.assertEqual(["keep.txt"], os.listdir(self.target))
 
     def test_fails_when_a_token_is_left(self):
-        template = os.path.join(self.tmp.name, "template")
-        os.makedirs(template)
-        with open(os.path.join(template, "a.txt"), "w", encoding="utf-8") as f:
-            f.write("{{UNKNOWN_TOKEN}}")
-        with open(os.path.join(template, "package.json"), "w", encoding="utf-8") as f:
-            f.write('{"dependencies": {}, "devDependencies": {}}')
-        with mock.patch.object(new_repo, "TEMPLATE", template):
-            code, _, err = self.run_main()
+        self.template({"a.txt": "{{UNKNOWN_TOKEN}}"})
+        code, _, err = self.run_main()
         self.assertEqual(2, code)
         self.assertIn("a.txt", err)
         self.assertFalse(os.path.exists(self.target), "a failed run leaves nothing that blocks the next one")
@@ -310,18 +323,18 @@ class NewRepoTest(unittest.TestCase):
 
     def test_an_interrupt_before_any_line_leaves_nothing_of_the_run(self):
         os.makedirs(self.target)
-        with self.small_template():
-            self.assertFalse(self.interrupted_run(0))
-            complete = everything_in(self.target)
-            shutil.rmtree(os.path.join(self.target, "new"))
-            line = 1
-            while self.interrupted_run(line):
-                left = everything_in(self.target)
-                # After its last check the run is complete, and an interrupt does not take the repository away again.
-                self.assertIn(left, ({}, complete), f"line {line}")
-                if left:
-                    shutil.rmtree(os.path.join(self.target, "new"))
-                line += 1
+        self.small_template()
+        self.assertFalse(self.interrupted_run(0))
+        complete = everything_in(self.target)
+        shutil.rmtree(os.path.join(self.target, "new"))
+        line = 1
+        while self.interrupted_run(line):
+            left = everything_in(self.target)
+            # After its last check the run is complete, and an interrupt does not take the repository away again.
+            self.assertIn(left, ({}, complete), f"line {line}")
+            if left:
+                shutil.rmtree(os.path.join(self.target, "new"))
+            line += 1
         self.assertGreater(line, 100)
 
     def test_an_interrupt_before_any_line_keeps_the_file_of_somebody_else(self):
@@ -335,7 +348,8 @@ class NewRepoTest(unittest.TestCase):
             if os.path.realpath(path) == os.path.realpath(src):
                 write(os.path.join(src, "a.txt"), "mine")
                 appeared.append(path)
-        with self.small_template(), mock.patch.object(os, "mkdir", mkdir):
+        self.small_template()
+        with mock.patch.object(os, "mkdir", mkdir):
             line = 1
             while self.interrupted_run(line):
                 self.assertEqual({"src": None, os.path.join("src", "a.txt"): b"mine"} if appeared else {},
@@ -352,7 +366,7 @@ class NewRepoTest(unittest.TestCase):
         readme = os.path.join(orders, "README.md")
         run = self.run_while_somebody_else(lambda: write(os.path.join(self.target, readme), "mine"), "--modules", "orders")
         self.assertEqual("mine", read(self.target, readme))
-        self.assertEqual([readme], tracked_files(self.target))
+        self.assertEqual([readme], files_in(self.target))
         self.assert_stopped_at(orders, run)
 
     def test_does_not_overwrite_or_delete_a_file_that_appears_at_the_moment_of_the_write(self):
@@ -404,6 +418,22 @@ class NewRepoTest(unittest.TestCase):
         self.assertTrue(os.path.islink(link))
         self.assert_stopped_at(modules, run)
 
+    def test_does_not_write_through_a_symlink_that_replaces_a_folder_higher_up(self):
+        self.template({"src/deep/a.txt": "a", "src/deep/b.txt": "b"})
+        outside, src = os.path.join(self.tmp.name, "outside"), os.path.join(self.target, "src")
+        os.makedirs(os.path.join(outside, "deep"))
+        copymode = shutil.copymode
+
+        def copymode_then_replace(source, dest):
+            copymode(source, dest)
+            if source.endswith("a.txt"):
+                os.rename(src, os.path.join(self.tmp.name, "moved"))
+                os.symlink(outside, src)
+        with mock.patch.object(shutil, "copymode", copymode_then_replace):
+            run = self.run_main()
+        self.assertEqual({"deep": None}, everything_in(outside))
+        self.assert_stopped_at("src", run)
+
     def test_does_not_write_through_a_symlink_that_appears_during_the_run(self):
         outside = os.path.join(self.tmp.name, "outside")
         os.makedirs(outside)
@@ -450,16 +480,45 @@ class NewRepoTest(unittest.TestCase):
         self.assertEqual(0, code, err)
         self.assertEqual(tracked_files(new_repo.TEMPLATE), sorted(self.git("ls-files").splitlines()))
 
-    def test_private_files_in_the_template_are_not_committed(self):
-        template, settings = os.path.join(self.tmp.name, "template"), os.path.join(".claude", "settings.local.json")
-        write(os.path.join(template, ".gitignore"), read(new_repo.TEMPLATE, ".gitignore"))
-        write(os.path.join(template, settings), "{}")
-        write(os.path.join(template, ".env"), "SECRET=1")
-        with self.small_template():
-            code, _, err = self.run_main()
+    def test_private_files_in_the_template_are_not_copied(self):
+        template = self.template({"src/a.txt": "a"})
+        for path in (".claude/settings.local.json", ".env", ".npmrc", "src/server.key"):
+            write(os.path.join(template, path), "private")
+        code, _, err = self.run_main()
         self.assertEqual(0, code, err)
-        self.assertFalse(os.path.exists(os.path.join(self.target, settings)))
-        self.assertEqual([".gitignore", "link", "package.json", "src/a.txt", "src/logo.bin"], self.git("ls-files").splitlines())
+        self.assertEqual(["package.json", "src/a.txt"], files_in(self.target))
+        self.assertEqual("package.json\nsrc/a.txt\n", self.git("ls-files"))
+
+    def test_a_template_without_tracked_files_is_refused(self):
+        """A downloaded archive has no repository of its own. Git may still find one in a folder above it."""
+        outer = os.path.join(self.tmp.name, "outer")
+        template = os.path.join(outer, "template")
+        write(os.path.join(template, "package.json"), '{"dependencies": {}, "devDependencies": {}}')
+        # The folder for temporary files can itself be in a repository, so Git stops looking here. It answers in English.
+        environment = {"GIT_CEILING_DIRECTORIES": os.path.realpath(self.tmp.name), "LC_ALL": "C"}
+        message = f"error: Git lists no files in {template}; run this script from a clone of the template repository\n"
+        with mock.patch.object(new_repo, "TEMPLATE", template):
+            self.assert_refused(message + "fatal: not a git repository", environment=environment)
+            git("init", "--quiet", cwd=outer)
+            self.assert_refused(message, environment=environment)
+
+    def test_a_tracked_file_that_is_not_on_disk_is_refused(self):
+        template = self.template({"src/a.txt": "a", "src/b.txt": "b"})
+        for path in ("src/b.txt", "package.json"):
+            with self.subTest(path):
+                os.remove(os.path.join(template, path))
+                self.assert_refused(f"error: Git tracks {os.path.join(template, path)}, but it is not on disk\n")
+
+    def test_an_edit_that_is_not_committed_is_copied(self):
+        write(os.path.join(self.template({"a.txt": "old"}), "a.txt"), "new")
+        self.build()
+        self.assertEqual("new", read(self.target, "a.txt"))
+
+    def test_a_product_ignores_the_local_settings_of_claude_code(self):
+        self.run_main()
+        settings = ".claude/settings.local.json"
+        # check-ignore ends with exit code 1, and git() raises, when no rule matches.
+        self.assertEqual(f"{settings}\n", self.git("check-ignore", settings))
 
     def test_a_run_inside_a_git_hook_leaves_the_repository_of_the_hook_alone(self):
         pointers = {"GIT_DIR": ".git", "GIT_WORK_TREE": "", "GIT_INDEX_FILE": ".git/index",

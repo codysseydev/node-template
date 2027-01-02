@@ -5,8 +5,10 @@ Usage: python3 scripts/new-repo.py --name "Sample Product" --slug sample-product
            --pitch "One line." --target <dir> [--modules Orders,session-packs] \\
            [--date YYYY-MM-DD] [--no-git]
 The target must be missing or empty, and outside this repository.
-Exit code: 0 when the repository is made, 2 on bad input, a leftover token or a path in the target that another process
-made first, 1 when a git command or anything else fails.
+Only files that Git tracks are copied, so a new file in the template needs `git add` first.
+Exit code: 0 when the repository is made, 2 on bad input, a leftover token, a template that is not in a Git clone or
+lacks a tracked file, or a path in the target that another process made first, 1 when a git command or anything else
+fails.
 A run that fails removes the files it made, `.git` with all it holds, and the folders it made, also those above the
 target. Ctrl-C does the same, but can leave `.git` when it arrives while Git starts. The removal goes by path, so a file
 goes even when another process has changed or replaced it since. Other files stay, and so do the folders that hold them
@@ -36,9 +38,6 @@ SAMPLE_MODULE = "health"
 REFUSED_MODULES = {"app", "config", "main", "modules", "persistence", "scripts", "shared", "src", "test", "tests"}
 # A module is a business capability, not a technical layer and not a catch-all (NISO-001).
 LAYER_MODULES = {"api", "common", "core", "helpers", "lib", "services", "util", "utils"}
-# Never copied from the template or the module scaffold. settings.local.json holds the local settings of Claude Code,
-# which can be private, and the first commit does not follow the ignore file of the user.
-SKIP_NAMES = {"node_modules", "__pycache__", ".DS_Store", "settings.local.json"}
 JSON_SUFFIXES = (".json", ".jsonc")
 # The variables of `git rev-parse --local-env-vars` that hold settings and not the place of a repository.
 GIT_SETTINGS = {"GIT_CONFIG_COUNT", "GIT_CONFIG_PARAMETERS"}
@@ -125,35 +124,53 @@ def ctrl_c_ignored():
         signal.signal(signal.SIGINT, handler)
 
 
-def copy_tree(source, target, tokens, output):
-    """Copy source into target, substituting tokens in names and text. Nothing is overwritten.
+def git_environment():
+    """The environment without the variables that point Git to another repository. Git sets them while it runs a hook."""
+    listed = subprocess.run(["git", "rev-parse", "--local-env-vars"], check=True, stdout=subprocess.PIPE, text=True).stdout
+    dropped = set(listed.split()) - GIT_SETTINGS
+    return {key: value for key, value in os.environ.items() if key not in dropped}
 
-    Symlinks are copied as symlinks, never followed: os.walk lists a symlink to a directory in
-    `dirs` without descending, and shutil.copy would follow a symlink to a file."""
-    for root, dirs, files in os.walk(source, followlinks=False):
-        dirs[:] = sorted(d for d in dirs if d not in SKIP_NAMES)
-        rel_root = os.path.relpath(root, source)
-        dest_root = target if rel_root == "." else os.path.join(target, substitute(rel_root, tokens))
-        if dest_root != target:
+
+def not_on_disk(path):
+    return InputError(f"Git tracks {path}, but it is not on disk")
+
+
+def tracked_files(source):
+    """The paths below source that Git tracks, relative to source. A private file such as .env is not in this list."""
+    listed = subprocess.run(["git", "ls-files", "-z"], cwd=source, env=git_environment(), capture_output=True)
+    paths = sorted({os.fsdecode(path) for path in listed.stdout.split(b"\0") if path})
+    if listed.returncode != 0 or not paths:
+        reason = listed.stderr.decode("utf-8", "replace")
+        raise InputError(f"Git lists no files in {source}; run this script from a clone of the template repository\n{reason}".rstrip())
+    for path in paths:
+        if not os.path.lexists(os.path.join(source, path)):
+            raise not_on_disk(os.path.join(source, path))
+    return paths
+
+
+def copy_tree(source, target, tokens, output):
+    """Copy the files of source that Git tracks into target, as they are on disk, substituting tokens in names and text.
+    Nothing is overwritten.
+
+    A tracked symlink is copied as a symlink, never followed."""
+    for path in tracked_files(source):
+        src = os.path.join(source, path)
+        *folders, name = substitute(path, tokens).split("/")
+        dest_root = target
+        for folder in folders:
+            dest_root = os.path.join(dest_root, folder)
+            # Called again for every file, so a folder that became a symlink stops the run.
             output.folder(dest_root)
-        for name in dirs:
-            src = os.path.join(root, name)
-            if os.path.islink(src):
-                output.symlink(os.path.join(dest_root, substitute(name, tokens)), os.readlink(src))
-        for name in sorted(files):
-            if name in SKIP_NAMES:
-                continue
-            src = os.path.join(root, name)
-            dest = os.path.join(dest_root, substitute(name, tokens))
-            if os.path.islink(src):
-                output.symlink(dest, os.readlink(src))
-                continue
-            with open(src, "rb") as f:
-                data = f.read()
-            with contextlib.suppress(UnicodeDecodeError):
-                data = substitute_file_text(name, data.decode("utf-8"), tokens).encode("utf-8")
-            output.file(dest, data)
-            shutil.copymode(src, dest)
+        dest = os.path.join(dest_root, name)
+        if os.path.islink(src):
+            output.symlink(dest, os.readlink(src))
+            continue
+        with open(src, "rb") as f:
+            data = f.read()
+        with contextlib.suppress(UnicodeDecodeError):
+            data = substitute_file_text(name, data.decode("utf-8"), tokens).encode("utf-8")
+        output.file(dest, data)
+        shutil.copymode(src, dest)
 
 
 def leftover_tokens(target):
@@ -219,7 +236,10 @@ def check_markdown_text(flag, text):
 
 
 def template_packages():
-    with open(os.path.join(TEMPLATE, "package.json"), encoding="utf-8") as f:
+    path = os.path.join(TEMPLATE, "package.json")
+    if not os.path.lexists(path):
+        raise not_on_disk(path)
+    with open(path, encoding="utf-8") as f:
         package = json.load(f)
     return {**package["dependencies"], **package["devDependencies"]}
 
@@ -240,13 +260,6 @@ def validate(args):
     except ValueError:
         raise InputError(f"--date must be a real date in YYYY-MM-DD form, got {args.date!r}")
     return parse_modules(args.modules)
-
-
-def git_environment():
-    """The environment without the variables that point Git to another repository. Git sets them while it runs a hook."""
-    listed = subprocess.run(["git", "rev-parse", "--local-env-vars"], check=True, stdout=subprocess.PIPE, text=True).stdout
-    dropped = set(listed.split()) - GIT_SETTINGS
-    return {key: value for key, value in os.environ.items() if key not in dropped}
 
 
 def run_git(target, *args):
